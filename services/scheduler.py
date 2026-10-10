@@ -1,7 +1,11 @@
 """APScheduler 기반 스케줄러
 
-- 매 1분: heartbeat 미수신 경고 체크
-- 매 1분: Android 조기 미전송 알림 (예약시각 +60m 미전송 대상)
+- 매 1분: heartbeat 미수신 경고 체크 (예약시각 +2h ~ +2h30m 창)
+- 매 1분: iOS heartbeat 트리거 푸시 (예약시각 ~ +30m 창)
+- 매 1분: Android 조기 미전송 알림 (예약시각 +60m ~ +90m 창, 미전송 대상)
+
+⚠️ 위 세 잡은 "정확히 그 분"이 아니라 **창 + 슬롯 선점** 방식이다. 설계 근거와 불변 규칙은
+services/schedule_claim.py 상단 주석을 먼저 읽을 것.
 - 매일 00:00 KST: 당일 보호자 알림 자정 일괄 삭제
 - 매일 00:00 KST: 구독 만료 체크
 - 매일 03:00 KST: 보호자 미연결 대상자 정리
@@ -12,16 +16,19 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import os
+import threading
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from apscheduler.events import EVENT_JOB_ERROR
+from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MAX_INSTANCES, EVENT_JOB_MISSED
 
 import asyncpg
 
 from database import (
+    get_sched_pool,
     try_advisory_lock,
     LOCK_HEARTBEAT_CHECK,
     LOCK_CLEANUP_NOTI,
@@ -34,10 +41,48 @@ from database import (
 from i18n.messages import get_message
 from services.alert_service import get_guardian_settings, should_send, should_push
 from services.heartbeat_service import _save_notification_event, _get_active_guardians, _get_invite_code, _push_to_guardians
+from services.schedule_claim import (
+    OFFSET_EARLY_NET,
+    OFFSET_IOS_TRIGGER,
+    OFFSET_MISSED_CHECK,
+    SLOT_EARLY_NET,
+    SLOT_IOS_TRIGGER,
+    SLOT_MISSED_CHECK,
+    claim_due_devices,
+    release_claims,
+)
 
 logger = logging.getLogger(__name__)
 
-scheduler = AsyncIOScheduler(timezone="Asia/Seoul")
+# 잡 기본값을 명시한다.
+#  · misfire_grace_time=30: 이벤트 루프가 잠깐 바빠 tick 시작이 늦어도 1초(기본값)에 버려지지 않는다.
+#    시작이 늦어져도 아래 잡들은 창 + 슬롯 선점이라 같은 tick에서 정상 처리된다.
+#  · coalesce=True: 밀린 실행이 여러 번 쌓여도 한 번만 돈다.
+#  · max_instances=1: 같은 잡이 겹쳐 돌지 않는다. 이전 실행이 길어져 tick이 건너뛰어져도 창 안이면
+#    다음 tick이 이어서 처리한다(예전에는 그 분 집단이 영구 누락). 건너뜀은 아래 리스너가 알린다.
+scheduler = AsyncIOScheduler(
+    timezone="Asia/Seoul",
+    job_defaults={"misfire_grace_time": 30, "coalesce": True, "max_instances": 1},
+)
+
+# ── 창(window) 길이(분) ──────────────────────────────────────────────
+# 발화 시각(fire)부터 이 시간 안에서만 대상으로 잡는다. 상한을 두는 이유:
+#  · iOS 트리거 / +60m 알림: 너무 늦게 가면 의미가 없다. +60m 알림 창(~+90m)은 +2h 미수신 체크보다
+#    먼저 끝나야 하고, iOS 트리거는 오프라인 폴백(+45m)이 사용자 유도를 이미 맡는다.
+#  · 미수신 체크: +2h30m까지. 그 뒤엔 그날 판정을 포기한다(다음 날 사다리로 넘어감).
+IOS_TRIGGER_WINDOW_MIN = 30
+EARLY_NET_WINDOW_MIN = 30
+MISSED_CHECK_WINDOW_MIN = 30
+
+# 한 tick에서 선점하는 최대 건수. 한 번에 전부 선점하면 처리 도중 프로세스가 죽을 때
+# "선점만 되고 처리되지 않은" 대상이 커진다. 못 잡은 나머지는 다음 tick(창 안)이 이어받는다.
+PUSH_JOB_BATCH = 1500
+MISSED_CHECK_BATCH = 300
+
+# 푸시 전용 잡의 동시 발송 상한 — FCM 전용 스레드풀(push_service._FCM_THREADS, 기본 20)과 맞춘다.
+_PUSH_JOB_CONCURRENCY = int(os.getenv("FCM_THREADS", "20"))
+# 미수신 체크 동시 처리 수. 행마다 자기 DB 커넥션을 쓰므로 스케줄러 풀(database.py 주석 참조) 안에서 정한다.
+MISSED_CHECK_CONCURRENCY = int(os.getenv("MISSED_CHECK_CONCURRENCY", "5"))
 
 
 def _singleton(lock_key: int):
@@ -65,41 +110,84 @@ def _singleton(lock_key: int):
 # ─────────────────────────────────────────────────────────────
 
 async def job_heartbeat_check() -> None:
-    # 미수신 판정은 기기 로컬 타임존(devices.timezone) 기준으로 수행한다 —
-    # "오늘 자정"과 "예약시각 +2h"를 모두 기기 로컬 시각으로 계산한 뒤 UTC instant로
-    # 환산해 now()와 비교한다. (과거 KST 벽시계 하드코딩은 비-KST 사용자에게
-    # 예약+2h를 (offset-9)시간 어긋나게 발화시켰다 — 자정 정리/걸음수 통계 등
-    # 다른 잡과 동일하게 devices.timezone을 존중하도록 정합화.)
-    #
-    # 안정성: zone 문자열을 그대로 `AT TIME ZONE`에 넣으면 불량 값 1건이 매분 전체
-    # 쿼리를 throw시켜 미수신 체크를 마비시킬 수 있다. pg_timezone_names에 LEFT JOIN해
-    # 유효하지 않은 zone은 'Asia/Seoul'로 폴백시켜 항상 유효 zone만 사용한다.
-    from database import get_pool
-    async with get_pool().acquire() as db:
-        missed = await db.fetch(
-            """SELECT u.id AS user_id, d.device_id, d.last_seen,
-                      d.battery_level,
-                      d.suspicious_count, d.platform,
-                      d.heartbeat_hour, d.heartbeat_minute,
-                      d.fcm_token, d.locale
-               FROM users u
-               JOIN devices d ON u.id = d.user_id
-               LEFT JOIN pg_timezone_names z ON z.name = d.timezone
-               CROSS JOIN LATERAL (SELECT COALESCE(z.name, 'Asia/Seoul') AS tz) zz
-               WHERE u.invite_code IS NOT NULL
-                 AND date_trunc('minute', now()) = date_trunc('minute',
-                       (date_trunc('day', now() AT TIME ZONE zz.tz)
-                          + make_interval(mins => d.heartbeat_hour * 60 + d.heartbeat_minute + 120)
-                       ) AT TIME ZONE zz.tz)
-                 AND d.last_seen < (date_trunc('day', now() AT TIME ZONE zz.tz) AT TIME ZONE zz.tz)""",
-        )
+    """예약시각 +2h ~ +2h30m 창에서 오늘 안부가 없는 대상을 선점해 미수신 판정을 한다.
 
-        for row in missed:
-            await _process_missed_heartbeat(db, dict(row))
+    **정확히 +2h인 분**이 아니라 창 + 슬롯 선점이다(services/schedule_claim.py). tick을 놓치거나
+    잡이 길어져도 창 안이면 다음 tick이 이어받고, 같은 슬롯을 두 번 처리하지 않는다 — 레플리카가
+    둘 이상이어도 같은 분에 주의→경고가 한 번에 오르지 않는다.
+
+    미수신 판정은 기기 로컬 타임존(devices.timezone) 기준이다 — "오늘 자정"과 "예약시각 +2h"를
+    모두 기기 로컬 시각으로 계산한 뒤 UTC instant로 환산한다. 불량 zone은 pg_timezone_names
+    LEFT JOIN으로 'Asia/Seoul' 폴백시켜 1건이 매분 전체 쿼리를 throw시키는 일을 막는다.
+
+    ⚠️ **선점은 되돌리지 않는다**(release_claims 금지). 이 잡은 alerts를 쓰므로, 처리 도중 실패를
+    되돌려 재시도하면 같은 날 주의→경고가 한 번에 오를 수 있다. 실패한 행은 오류 알림으로 드러내고
+    그날은 포기한다(다음 날 사다리가 이어진다).
+    """
+    started = asyncio.get_running_loop().time()
+    now = datetime.now(timezone.utc)
+    pool = get_sched_pool()
+
+    async with pool.acquire() as db:
+        claimed = await claim_due_devices(
+            db,
+            slot_column=SLOT_MISSED_CHECK,
+            offset_minutes=OFFSET_MISSED_CHECK,
+            window_minutes=MISSED_CHECK_WINDOW_MIN,
+            now=now,
+            limit=MISSED_CHECK_BATCH,
+            # invite_code가 있는 대상자만(claim_due_devices가 users.invite_code IS NOT NULL 보장).
+        )
+    if not claimed:
+        return
+
+    # **사용자 단위 직렬화**: alerts는 사용자 단위인데 선점은 기기 행 단위다. 한 사용자의 기기가
+    # 둘 이상이면 같은 tick에서 둘 다 처리되어 has_active_alert/create_alert의 check-then-insert가
+    # 겹치고 주의→경고가 한 번에 오른다. 사용자당 한 행(가장 최근에 본 기기)만 처리한다.
+    by_user: dict = {}
+    for r in claimed:
+        cur = by_user.get(r["user_id"])
+        if cur is None or r["last_seen"] > cur["last_seen"]:
+            by_user[r["user_id"]] = r
+    rows = list(by_user.values())
+
+    sem = asyncio.Semaphore(MISSED_CHECK_CONCURRENCY)
+
+    async def _one(row) -> None:
+        async with sem:
+            # ⚠️ 행마다 **자기 커넥션**을 쓴다 — asyncpg 커넥션 하나로 동시 쿼리를 돌리면
+            # "another operation is in progress" 오류가 난다.
+            async with pool.acquire() as db:
+                await _process_missed_heartbeat(db, dict(row))
+
+    results = await asyncio.gather(*(_one(r) for r in rows), return_exceptions=True)
+    failed = [r for r in results if isinstance(r, BaseException)]
+    for exc in failed:
+        logger.error("[미수신 체크] 행 처리 실패: %r", exc)
+    if failed:
+        from services.notify import notify_error
+        await notify_error("미수신 체크 행 처리 실패", failed[0])
+    elapsed_ms = int((asyncio.get_running_loop().time() - started) * 1000)
+    logger.info(
+        "[미수신 체크] 처리 — 선점 %d건 / 사용자 %d명 / 실패 %d건 / %dms",
+        len(claimed), len(rows), len(failed), elapsed_ms,
+    )
 
 
 async def _process_missed_heartbeat(db: asyncpg.Connection, row: dict) -> None:
     user_id = row["user_id"]
+
+    # **처리 직전 재확인.** 선점 시점과 이 행을 실제로 처리하는 시점 사이에는 (병렬도·FCM 왕복에 따라)
+    # 수 초~수십 초가 있다. 그 사이 안부가 도착했다면 "안부 확인이 필요합니다" 푸시와 보호자 경고를
+    # 보내면 안 된다(예전엔 SELECT 후 순차 처리라 뒤쪽 행일수록 이 오발송 위험이 컸다).
+    # dev_pk/local_midnight가 없는 호출(테스트 등)은 기존처럼 그대로 진행한다.
+    if row.get("dev_pk") is not None and row.get("local_midnight") is not None:
+        fresh = await db.fetchval("SELECT last_seen FROM devices WHERE id = $1", row["dev_pk"])
+        if fresh is None or fresh >= row["local_midnight"]:
+            logger.info("[미수신 체크] 선점 후 안부 도착 — 스킵 user_id=%s", user_id)
+            return
+        row = {**row, "last_seen": fresh}
+
     # None은 "0%"가 아니라 "모름"이다(배터리를 싣지 않은 heartbeat, G+S 해제 시 초기화 등).
     # `or 0`으로 읽으면 실제로 안부가 끊긴 날 '배터리 방전 추정 (0%)'만 보내고 return해,
     # 주의→경고→긴급 사다리가 매일 거기서 멈춘다. 모르면 배터리 분기를 건너뛰고 미수신 판정으로 간다.
@@ -238,8 +326,7 @@ async def _escalate_urgent_if_needed(
 async def job_cleanup_notifications() -> None:
     """전날 알림 일괄 삭제 — notification_events는 대상자 기준이므로
     대상자 기기 timezone 기준 자정 이전 알림 삭제."""
-    from database import get_pool
-    async with get_pool().acquire() as db:
+    async with get_sched_pool().acquire() as db:
         # 대상자별 timezone 조회
         rows = await db.fetch(
             """SELECT DISTINCT ne.subject_user_id,
@@ -269,8 +356,7 @@ async def job_cleanup_notifications() -> None:
 # ─────────────────────────────────────────────────────────────
 
 async def job_subscription_expire_check() -> None:
-    from database import get_pool
-    async with get_pool().acquire() as db:
+    async with get_sched_pool().acquire() as db:
         expired = await db.fetch(
             """SELECT u.id AS user_id, d.fcm_token, d.locale
                FROM users u
@@ -301,8 +387,7 @@ async def job_subscription_expire_check() -> None:
 # ─────────────────────────────────────────────────────────────
 
 async def job_cleanup_orphan_subjects() -> None:
-    from database import get_pool
-    async with get_pool().acquire() as db:
+    async with get_sched_pool().acquire() as db:
         subjects_rows = await db.fetch(
             """SELECT u.id FROM users u
                WHERE u.invite_code IS NOT NULL
@@ -337,8 +422,7 @@ async def job_cleanup_orphan_subjects() -> None:
 # ─────────────────────────────────────────────────────────────
 
 async def job_cleanup_old_logs() -> None:
-    from database import get_pool
-    async with get_pool().acquire() as db:
+    async with get_sched_pool().acquire() as db:
         await db.execute(
             "DELETE FROM heartbeat_logs WHERE server_ts < NOW() - INTERVAL '30 days'"
         )
@@ -353,21 +437,82 @@ async def job_cleanup_old_logs() -> None:
 # 스케줄러 등록
 # ─────────────────────────────────────────────────────────────
 
+def _notify_in_thread(context: str, exc: BaseException | None = None, tb_text: str | None = None) -> None:
+    """Discord 통보를 별도 스레드로 보낸다.
+
+    notify_error_sync는 블로킹 urllib이다. APScheduler 리스너는 이벤트 루프 스레드에서 호출될 수
+    있어 그 자리에서 직접 부르면 **네트워크 응답을 기다리는 동안 루프가 멈춘다** — 그 사이 API
+    요청과 다른 잡이 함께 정지한다(알림이 필요한 순간은 대개 이미 바쁠 때다).
+    """
+    from services.notify import notify_error_sync
+    threading.Thread(
+        target=notify_error_sync,
+        args=(context,),
+        kwargs={"exc": exc, "tb_text": tb_text},
+        daemon=True,
+    ).start()
+
+
 def _on_job_error(event) -> None:
     """잡 실행 중 예외 발생 시 Discord로 통보.
 
-    APScheduler 리스너가 이벤트 루프 스레드에서 호출된다는 보장이 없으므로,
-    asyncio.create_task 대신 동기 진입점(notify_error_sync)으로 보낸다 — 전송은
-    내부에서 자체적으로 처리되고 절대 예외를 던지지 않는다.
     event.traceback은 사전 포맷된 스택 문자열이라 그대로 넘긴다(예외 객체의
     __traceback__은 리스너까지 살아오지 않는 경우가 있음).
     """
-    from services.notify import notify_error_sync
-    notify_error_sync(
+    _notify_in_thread(
         f"스케줄러 잡 '{event.job_id}'",
         exc=event.exception,
         tb_text=event.traceback,
     )
+
+
+def _on_job_skipped(event) -> None:
+    """tick이 **건너뛰어졌을 때** Discord로 통보 — 이전에는 로그 한 줄(WARNING)만 남아 아무도 몰랐다.
+
+    · EVENT_JOB_MAX_INSTANCES: 이전 실행이 아직 끝나지 않아 이번 tick을 버렸다 = 잡이 1분보다
+      오래 걸리고 있다(부하가 한계에 닿기 시작했다는 가장 이른 신호).
+    · EVENT_JOB_MISSED: 이벤트 루프가 misfire_grace_time(30초)보다 오래 막혀 tick이 버려졌다.
+    세 잡은 창 방식이라 건너뛴 tick이 영구 누락으로 이어지지는 않지만, 규모가 한계에 닿고 있다는
+    경보이므로 반드시 사람이 알아야 한다. 같은 잡·같은 종류는 5분에 1회만 통보된다(notify 스로틀).
+    """
+    if event.code == EVENT_JOB_MAX_INSTANCES:
+        kind, detail = "겹침", "이전 실행이 아직 끝나지 않아 tick을 건너뜀(잡이 1분보다 오래 걸림)"
+    else:
+        kind, detail = "지연", "실행 시작이 늦어 tick을 건너뜀(이벤트 루프가 오래 막힘)"
+    when = getattr(event, "scheduled_run_times", None) or getattr(event, "scheduled_run_time", None)
+    _notify_in_thread(
+        f"스케줄러 tick 누락({kind}) '{event.job_id}'",
+        exc=RuntimeError(f"{detail} — 예정 {when}"),
+    )
+
+
+# ─────────────────────────────────────────────────────────────
+# 푸시 전용 잡 공통 — 선점한 대상에게 동시 발송하고 FCM이 수락하지 않은 건만 선점 해제
+# ─────────────────────────────────────────────────────────────
+
+async def _send_claimed_pushes(targets, *, slot_column: str, push_fn) -> int:
+    """선점한 대상에게 동시에(상한 _PUSH_JOB_CONCURRENCY) 푸시하고 성공 건수를 돌려준다.
+
+    send_push는 예외를 자체 처리해 bool을 돌려주지만, gather가 한 건의 사고로 전체를 중단시키지
+    않도록 return_exceptions로 한 번 더 막는다. **FCM이 수락하지 않은 건(False/예외)만** 선점을
+    해제해 다음 tick(창 안)에 재시도되게 한다 — 이미 수락된 건은 절대 되돌리지 않는다.
+    죽은 토큰은 send_push가 이미 devices.fcm_token을 NULL로 만들어 다음 선점 쿼리에서 자연히 빠진다.
+    """
+    sem = asyncio.Semaphore(_PUSH_JOB_CONCURRENCY)
+
+    async def _send(row) -> bool:
+        async with sem:
+            return await push_fn(row["fcm_token"], row["locale"] or "ko_KR")
+
+    results = await asyncio.gather(*(_send(r) for r in targets), return_exceptions=True)
+    failed = [(r["dev_pk"], r["fire_utc"]) for r, res in zip(targets, results) if res is not True]
+    if failed:
+        try:
+            async with get_sched_pool().acquire() as db:
+                await release_claims(db, slot_column=slot_column, claims=failed)
+        except Exception as e:  # noqa: BLE001 — 해제 실패가 잡을 죽이면 안 된다(다음 슬롯부터 정상)
+            logger.error("[선점 해제 실패] %s %d건: %s", slot_column, len(failed), e)
+    return len(targets) - len(failed)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -386,7 +531,17 @@ async def job_ios_heartbeat_trigger() -> None:
     ⚠️ **+2h가 아니라 정각이다.** 미수신 체크(job_heartbeat_check, +2h)보다 먼저
     도착해야 그날의 안부가 제때 전달되고 거짓 미수신 경고가 나가지 않는다.
 
-    ⚠️ **정각 1회만 보낸다. 재시도를 넣지 말 것.**
+    ⚠️ **같은 슬롯을 다시 보내지 않는다 — "정각 1회" 원칙의 정확한 의미(2026-10 창 방식 전환 후).**
+
+    대상 선택이 "정확히 그 분"에서 **창(예약시각 ~ +30분) + 슬롯 선점**으로 바뀌었다
+    (services/schedule_claim.py). 그래서 tick을 놓친 날(배포·재시작·잡 지연)에도 최대 +1분 안에
+    발송되고(예전엔 그 분 집단이 영구 누락 — ios_nse_field_notes §13.2②), 한 번 FCM이 **수락한**
+    푸시는 절대 다시 보내지 않는다. 다시 시도하는 것은 **FCM이 수락하지 않은 건뿐**이다
+    (send_push가 False — 그 푸시는 기기로 간 적이 없다). 아래 "재시도를 넣지 말 것"의 근거는
+    "푸시를 또 보내도 잠든 기기가 깨어나는 시각은 같다"인데, 수락된 푸시에만 해당하는 이야기다.
+    정각보다 **일찍** 보내는 일은 없다(하한 fire ≤ now) — 확장이 예약시각 전 트리거를 무시한다.
+
+    ⚠️ **정각 1회만 보낸다. 재시도를 넣지 말 것.** (위 설명대로 "수락된 푸시의 재발송"에 한한다)
 
     한때 +5분·+10분 재시도를 넣었다가 되돌렸다(2026-08-26). 이유:
 
@@ -399,7 +554,7 @@ async def job_ios_heartbeat_trigger() -> None:
     · 그리고 그 덮어쓰기 가설 자체가 **아직 확정되지 않았다** — 2026-08-23에 29초 간격
       두 건 중 나중 것만 도착한 관측과 APNs 문서가 맞아떨어질 뿐, 내부를 직접 본 것은 아니다.
     · **사용자 유도는 이미 보장돼 있다.** 트리거가 유실된 날에도 클라의 오프라인 폴백
-      알림(예약시각 +15분)이 발화한다. 알림이 필요한 순간에 알림은 반드시 뜬다.
+      알림(예약시각 +45분)이 발화한다. 알림이 필요한 순간에 알림은 반드시 뜬다.
 
     이 한 번의 발사가 **자동 전송과 사용자 유도를 겸한다** — 기기가 깨어 있으면 확장이
     탭 없이 보내고, 아니면 깨어나는 순간 전달되거나 원본 문구(탭 유도)가 표시된다.
@@ -417,43 +572,39 @@ async def job_ios_heartbeat_trigger() -> None:
     쿼리 구조는 job_heartbeat_check와 동일하다(기기 로컬 타임존 기준 + 불량 zone은
     pg_timezone_names LEFT JOIN으로 'Asia/Seoul' 폴백). 차이는 +120분 오프셋이 없다는 것뿐.
     """
-    from database import get_pool
-    async with get_pool().acquire() as db:
-        targets = await db.fetch(
-            """SELECT d.device_id, d.fcm_token, d.locale
-               FROM users u
-               JOIN devices d ON u.id = d.user_id
-               LEFT JOIN pg_timezone_names z ON z.name = d.timezone
-               CROSS JOIN LATERAL (SELECT COALESCE(z.name, 'Asia/Seoul') AS tz) zz
-               WHERE u.invite_code IS NOT NULL
-                 AND d.platform = 'ios'
-                 AND d.supports_push_heartbeat = true
-                 AND d.fcm_token IS NOT NULL
-                 -- 예약시각 정각에 **1회만** 발사한다(재시도 없음 — 아래 주석 참조).
-                 AND date_trunc('minute', now()) = date_trunc('minute',
-                       (date_trunc('day', now() AT TIME ZONE zz.tz)
-                          + make_interval(mins => d.heartbeat_hour * 60 + d.heartbeat_minute)
-                       ) AT TIME ZONE zz.tz)
-                 AND d.last_seen < (date_trunc('day', now() AT TIME ZONE zz.tz) AT TIME ZONE zz.tz)""",
-        )
+    from services.push_service import push_heartbeat_trigger
 
+    started = asyncio.get_running_loop().time()
+    now = datetime.now(timezone.utc)
+    async with get_sched_pool().acquire() as db:
+        targets = await claim_due_devices(
+            db,
+            slot_column=SLOT_IOS_TRIGGER,
+            offset_minutes=OFFSET_IOS_TRIGGER,
+            window_minutes=IOS_TRIGGER_WINDOW_MIN,
+            now=now,
+            limit=PUSH_JOB_BATCH,
+            platform="ios",
+            need_fcm_token=True,
+            need_push_heartbeat=True,
+        )
     if not targets:
         return
 
-    from services.push_service import push_heartbeat_trigger
-    for row in targets:
-        await push_heartbeat_trigger(row["fcm_token"], row["locale"] or "ko_KR")
-    logger.info("[iOS 트리거 푸시] 발송 — %d건", len(targets))
+    # 병렬 발송 — 예전엔 `for ... await`라 n번째 사용자가 n×(FCM 왕복) 늦게 받았고 대상이 늘면
+    # 1분 tick을 넘겨 다음 tick이 버려졌다.
+    ok = await _send_claimed_pushes(
+        targets, slot_column=SLOT_IOS_TRIGGER, push_fn=push_heartbeat_trigger,
+    )
+    elapsed_ms = int((asyncio.get_running_loop().time() - started) * 1000)
+    logger.info(
+        "[iOS 트리거 푸시] 발송 — 대상 %d건 / 성공 %d건 / %dms", len(targets), ok, elapsed_ms,
+    )
 
 
 # ─────────────────────────────────────────────────────────────
 # 2-c. Android 조기 미전송 알림 (매 1분 / 예약시각 +60m)
 # ─────────────────────────────────────────────────────────────
-
-# 동시 발송 상한. FCM 1건은 asyncio.to_thread로 스레드풀에 올라가므로(기본
-# max_workers = min(32, cpu+4)) 그보다 낮게 잡아 풀을 포화시키지 않는다.
-_EARLY_SAFETY_NET_CONCURRENCY = 20
-
 
 async def job_early_safety_net() -> None:
     """예약시각 **+60분**까지 안부가 오지 않은 Android 기기에 **미전송 알림**을 먼저 보낸다.
@@ -511,48 +662,33 @@ async def job_early_safety_net() -> None:
     **+2h 잡과의 관계는 자동으로 정리된다** — 뚫려서 안부가 나가면 `last_seen`이 오늘이 되어
     +2h 쿼리가 그 기기를 떨어뜨린다. 못 뚫리면 +2h가 기존대로 동작한다 — **최악이 현재 동작이다.**
 
-    **부하**: 대상은 +60분까지 미전송인 부분집합이고 루프 본문이 FCM 1회뿐이며 DB 쓰기·순서
-    의존성이 없어 동시 발송이 안전하다 — 순차 await로 1분 tick을 넘기는 실패에서 벗어나 있다.
+    **부하·누락 방지**: 대상은 +60분까지 미전송인 부분집합이고 루프 본문이 FCM 1회뿐이라 동시 발송이
+    안전하다. 대상 선택은 "정확히 +60분인 분"이 아니라 **창(+60m ~ +90m) + 슬롯 선점**이다
+    (services/schedule_claim.py) — tick을 놓쳐도 다음 tick이 이어받는다. 창 상한(+90m)은 +2h 미수신
+    체크보다 먼저 끝나 두 알림이 겹치지 않게 한다. FCM이 수락하지 않은 건만 선점을 해제해 재시도한다.
     기기별 발송 로그는 `send_push`가 `subject_safety_net (토큰 앞 10자)`로 남긴다.
     """
-    from database import get_pool
+    from services.push_service import push_subject_safety_net
 
     started = asyncio.get_running_loop().time()
-    async with get_pool().acquire() as db:
-        targets = await db.fetch(
-            """SELECT d.device_id, d.fcm_token, d.locale
-               FROM users u
-               JOIN devices d ON u.id = d.user_id
-               LEFT JOIN pg_timezone_names z ON z.name = d.timezone
-               CROSS JOIN LATERAL (SELECT COALESCE(z.name, 'Asia/Seoul') AS tz) zz
-               WHERE u.invite_code IS NOT NULL
-                 AND d.platform = 'android'
-                 AND d.fcm_token IS NOT NULL
-                 AND date_trunc('minute', now()) = date_trunc('minute',
-                       (date_trunc('day', now() AT TIME ZONE zz.tz)
-                          + make_interval(mins => d.heartbeat_hour * 60 + d.heartbeat_minute + 60)
-                       ) AT TIME ZONE zz.tz)
-                 AND d.last_seen < (date_trunc('day', now() AT TIME ZONE zz.tz) AT TIME ZONE zz.tz)""",
+    now = datetime.now(timezone.utc)
+    async with get_sched_pool().acquire() as db:
+        targets = await claim_due_devices(
+            db,
+            slot_column=SLOT_EARLY_NET,
+            offset_minutes=OFFSET_EARLY_NET,
+            window_minutes=EARLY_NET_WINDOW_MIN,
+            now=now,
+            limit=PUSH_JOB_BATCH,
+            platform="android",
+            need_fcm_token=True,
         )
-
     if not targets:
         return
 
-    from services.push_service import push_subject_safety_net
-
-    sem = asyncio.Semaphore(_EARLY_SAFETY_NET_CONCURRENCY)
-
-    async def _send(token: str, locale: str) -> bool:
-        async with sem:
-            return await push_subject_safety_net(token, locale)
-
-    # send_push는 예외를 자체 처리해 bool을 돌려주지만, gather가 한 건의
-    # 사고로 전체를 중단시키지 않도록 return_exceptions로 한 번 더 막는다.
-    results = await asyncio.gather(
-        *(_send(row["fcm_token"], row["locale"] or "ko_KR") for row in targets),
-        return_exceptions=True,
+    ok = await _send_claimed_pushes(
+        targets, slot_column=SLOT_EARLY_NET, push_fn=push_subject_safety_net,
     )
-    ok = sum(1 for r in results if r is True)
     elapsed_ms = int((asyncio.get_running_loop().time() - started) * 1000)
     logger.info(
         "[조기 미전송 알림] 발송 — 대상 %d건 / 성공 %d건 / %dms",
@@ -564,6 +700,8 @@ def setup_scheduler() -> AsyncIOScheduler:
     # 잡 실행 예외를 단일 리스너로 포착해 Discord 알림으로 보낸다(매 분 도는 미수신
     # 체크가 조용히 죽는 것을 방지). 7개 잡 전부 이 리스너 하나로 커버된다.
     scheduler.add_listener(_on_job_error, EVENT_JOB_ERROR)
+    # 건너뛴 tick(잡이 1분을 넘김 / 루프가 오래 막힘)도 알린다 — 부하 한계의 조기 경보.
+    scheduler.add_listener(_on_job_skipped, EVENT_JOB_MAX_INSTANCES | EVENT_JOB_MISSED)
 
     # 각 잡을 advisory lock으로 감싼다 — 멀티 인스턴스에서 같은 시각에 여러 스케줄러가
     # fire해도 락을 잡은 하나만 실제로 실행되어 중복 push/중복 정리를 차단한다.

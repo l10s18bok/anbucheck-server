@@ -1,12 +1,35 @@
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
 
 import asyncpg
+from fastapi import HTTPException
 
-DATABASE_URL = os.environ.get("DATABASE_URL", "")
+# ⚠️ DATABASE_URL은 import 시점이 아니라 init_pool 호출 시점에 읽는다 — 테스트가 환경변수를
+# 바꿔 실제 Postgres에 붙을 수 있어야 한다(tests/test_schedule_claim_pg.py).
+_pool: asyncpg.Pool | None = None          # API 요청 전용
+_sched_pool: asyncpg.Pool | None = None    # 스케줄러 전용 (아래 주석 참조)
 
-_pool: asyncpg.Pool | None = None
+# ─────────────────────────────────────────────────────────────
+# 커넥션 풀 두 개 — API와 스케줄러가 서로를 굶기지 않게 분리한다.
+#
+# 이전에는 풀 하나(최대 10)를 같이 썼다. 18:00 폭주로 API가 풀을 다 쥐면 스케줄러 잡의
+# acquire가 대기하다가 쿼리가 **다음 분**에 실행되어 그 분 집단이 통째로 누락될 수 있었고,
+# 반대로 잡 하나가 락 커넥션 + 본문 커넥션을 오래 쥐면 API가 줄어들었다.
+#
+# ⚠️ 인스턴스당 총 커넥션 = DB_POOL_MAX + SCHED_POOL_MAX (기본 10 + 10).
+#    (인스턴스 수 × 워커 수 × 이 값)이 Postgres max_connections를 넘지 않게 운영에서 조정할 것.
+#    넘으면 기동 시 "too many connections"로 죽는다.
+#
+# 스케줄러 풀 크기 근거: 잡 3개가 실행 내내 락 커넥션을 1개씩 쥔다(3) + 미수신 체크 병렬도
+# (MISSED_CHECK_CONCURRENCY, 기본 5) + 여유 2 = 10.
+# ─────────────────────────────────────────────────────────────
+
+# API 요청이 풀 커넥션을 기다리는 최대 시간(초). 넘으면 503으로 거절한다.
+# 무한 대기하면 폭주 중에 요청이 쌓이고, 클라이언트는 이미 포기하고 재시도하는데 서버는
+# 포기된 요청을 끝까지 처리해 부하가 증폭된다. 빨리 거절해야 클라이언트 백오프가 작동한다.
+DB_ACQUIRE_TIMEOUT: float = float(os.environ.get("DB_ACQUIRE_TIMEOUT", "10"))
 
 # ─────────────────────────────────────────────────────────────
 # Postgres advisory lock 키 (멀티 인스턴스 단일 실행 보장용)
@@ -28,13 +51,31 @@ LOCK_EARLY_SAFETY_NET = 7    # Android 예약시각 +60m 조기 미전송 알림
 
 
 async def get_db():
-    """FastAPI 의존성 — 풀에서 연결 획득 후 요청 완료 시 반환"""
-    async with _pool.acquire() as conn:
+    """FastAPI 의존성 — 풀에서 연결 획득 후 요청 완료 시 반환.
+
+    풀이 DB_ACQUIRE_TIMEOUT초 안에 비지 않으면 503(+Retry-After)으로 즉시 거절한다.
+    """
+    try:
+        conn = await _pool.acquire(timeout=DB_ACQUIRE_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=503,
+            detail="서버가 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요.",
+            headers={"Retry-After": "5"},
+        )
+    try:
         yield conn
+    finally:
+        await _pool.release(conn)
 
 
 def get_pool() -> asyncpg.Pool:
     return _pool
+
+
+def get_sched_pool() -> asyncpg.Pool:
+    """스케줄러 전용 풀. 기동 전·테스트에서 별도 풀이 없으면 API 풀로 폴백한다."""
+    return _sched_pool or _pool
 
 
 @asynccontextmanager
@@ -45,6 +86,10 @@ async def try_advisory_lock(key: int):
     즉시 양보(잡 스킵)하도록 한다. 멀티 인스턴스에서 같은 분에 여러 스케줄러가
     동시에 잡을 fire해도 락을 잡은 하나만 실행된다.
 
+    ⚠️ 이 락은 **겹쳐서 도는 실행만** 막는다. "분당 1회"는 보장하지 않는다 — 첫 실행이
+    끝난 뒤 다른 인스턴스의 tick이 늦게 도착하면 같은 분에 다시 실행될 수 있다. 그래서
+    각 잡은 devices의 슬롯 표시(services.schedule_claim)로 대상을 원자적으로 선점한다.
+
     asyncpg 함정 대응:
     - advisory lock은 세션(커넥션) 레벨이므로 잡는 커넥션과 푸는 커넥션이 같아야 한다.
       전용 커넥션 1개를 직접 acquire/release하고, 잡 본문은 별도 커넥션을 쓴다.
@@ -52,7 +97,8 @@ async def try_advisory_lock(key: int):
       누수를 차단. (커넥션을 그냥 닫아도 세션 종료로 락은 풀리지만, 풀 재사용을
       위해 명시적으로 unlock 후 release 한다.)
     """
-    conn = await _pool.acquire()
+    pool = get_sched_pool()
+    conn = await pool.acquire()
     acquired = False
     try:
         acquired = await conn.fetchval("SELECT pg_try_advisory_lock($1)", key)
@@ -64,16 +110,27 @@ async def try_advisory_lock(key: int):
             except Exception:
                 # unlock 실패해도 커넥션 반납 시 세션 종료로 락은 풀린다.
                 pass
-        await _pool.release(conn)
+        await pool.release(conn)
 
 
 async def init_pool() -> None:
-    global _pool
-    # 풀 크기는 env로 외부화 — N 인스턴스 × max_size가 Postgres max_connections를
-    # 넘지 않도록 운영에서 조정한다 (스케일 시 "too many connections" 방지).
+    global _pool, _sched_pool
+    url = os.environ.get("DATABASE_URL", "")
+    # 풀 크기는 env로 외부화 — 위 주석의 총량 규칙을 지켜 운영에서 조정한다.
     min_size = int(os.environ.get("DB_POOL_MIN", "2"))
     max_size = int(os.environ.get("DB_POOL_MAX", "10"))
-    _pool = await asyncpg.create_pool(DATABASE_URL, min_size=min_size, max_size=max_size)
+    # 단일 statement가 비정상적으로 오래 걸려 커넥션을 영구히 쥐는 것을 막는 안전망.
+    # (startup 마이그레이션의 백필도 이 한도 안에서 끝난다.)
+    cmd_timeout = float(os.environ.get("DB_COMMAND_TIMEOUT", "60"))
+    _pool = await asyncpg.create_pool(
+        url, min_size=min_size, max_size=max_size, command_timeout=cmd_timeout
+    )
+    _sched_pool = await asyncpg.create_pool(
+        url,
+        min_size=1,
+        max_size=int(os.environ.get("SCHED_POOL_MAX", "10")),
+        command_timeout=cmd_timeout,
+    )
 
     # startup DDL을 advisory lock으로 직렬화 — 멀티 인스턴스 동시 기동 시
     # CREATE INDEX / ALTER TABLE 동시 실행 레이스를 차단한다. blocking lock이라
@@ -84,6 +141,61 @@ async def init_pool() -> None:
             await _create_tables(conn)
         finally:
             await conn.execute("SELECT pg_advisory_unlock($1)", LOCK_DDL)
+
+
+async def _migrate_slot_columns(conn: asyncpg.Connection) -> None:
+    """스케줄러 잡의 "슬롯 선점 표시" 컬럼 3개 추가 + **최초 1회** 배포 안전 백필.
+
+    각 컬럼은 해당 잡이 마지막으로 처리한 **발화 슬롯의 UTC 시각**이다
+    (설계 근거와 불변 규칙은 services/schedule_claim.py 상단 주석).
+
+    ⚠️ 백필이 없으면 첫 배포가 사고가 된다. 표시가 전부 NULL인 채로 새 코드가 뜨면, 예를 들어
+    20:30에 배포했을 때 20:00 미수신 체크를 **이미 받은 사람 전원**이 "아직 처리 안 됨"으로
+    창(+30분) 안에 다시 잡혀 주의→경고로 한 번에 오른다(iOS·+60m 잡은 푸시가 중복 발송된다).
+    그래서 컬럼을 **처음 만드는 그 트랜잭션 안에서만** "오늘 발화 시각이 이미 지난 기기"의 표시를
+    오늘 슬롯으로 채운다 — 구 코드가 이미 처리했거나 처리했어야 할 슬롯이므로 새 코드가 다시
+    건드리지 않는다. 이후 기동에서는 컬럼이 있으므로 실행되지 않는다(매번 돌면 안 된다: 정상
+    선점 표시를 덮어쓰고 창 안의 미처리 대상을 지워 버린다).
+
+    ⚠️ 그래도 **발화 창(+0~+30분) 안에서의 배포는 피한다.** Railway 롤링 배포 중에는 구 인스턴스
+    (정확일치 방식)와 신 인스턴스가 잠시 겹치고, 그 1분의 중복은 이 백필로도 막지 못한다.
+    """
+    exists = await conn.fetchval(
+        """SELECT 1 FROM information_schema.columns
+            WHERE table_name = 'devices' AND column_name = 'missed_check_slot'"""
+    )
+    if exists:
+        return
+
+    from services.schedule_claim import (
+        OFFSET_EARLY_NET, OFFSET_IOS_TRIGGER, OFFSET_MISSED_CHECK, fire_time_sql,
+    )
+
+    async with conn.transaction():
+        await conn.execute(
+            """ALTER TABLE devices
+                 ADD COLUMN IF NOT EXISTS ios_trigger_slot  TIMESTAMPTZ,
+                 ADD COLUMN IF NOT EXISTS early_net_slot    TIMESTAMPTZ,
+                 ADD COLUMN IF NOT EXISTS missed_check_slot TIMESTAMPTZ"""
+        )
+        now_p = "now()"
+        await conn.execute(
+            f"""UPDATE devices d SET
+                    ios_trigger_slot  = CASE WHEN s.f0   <= now() THEN s.f0   END,
+                    early_net_slot    = CASE WHEN s.f60  <= now() THEN s.f60  END,
+                    missed_check_slot = CASE WHEN s.f120 <= now() THEN s.f120 END
+                  FROM (
+                    SELECT d2.id,
+                           {fire_time_sql(now_p, str(OFFSET_IOS_TRIGGER), "d2")}    AS f0,
+                           {fire_time_sql(now_p, str(OFFSET_EARLY_NET), "d2")}      AS f60,
+                           {fire_time_sql(now_p, str(OFFSET_MISSED_CHECK), "d2")}   AS f120
+                      FROM devices d2
+                      LEFT JOIN pg_timezone_names z ON z.name = d2.timezone
+                      CROSS JOIN LATERAL (SELECT COALESCE(z.name, 'Asia/Seoul') AS tz) zz
+                  ) s
+                 WHERE d.id = s.id"""
+        )
+    logger.info("[migration] devices 슬롯 선점 컬럼 3개 추가 + 오늘 지난 슬롯 백필 완료")
 
 
 async def _create_tables(conn: asyncpg.Connection) -> None:
@@ -144,6 +256,7 @@ CREATE TABLE IF NOT EXISTS devices (
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_last_seen ON devices (last_seen)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_platform ON devices (platform)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_heartbeat_time ON devices (heartbeat_hour, heartbeat_minute)")
+    await _migrate_slot_columns(conn)
 
     await conn.execute("""
 CREATE TABLE IF NOT EXISTS guardians (
@@ -422,7 +535,10 @@ CREATE TABLE IF NOT EXISTS trial_grants (
 
 
 async def close_pool() -> None:
-    global _pool
+    global _pool, _sched_pool
+    if _sched_pool is not None:
+        await _sched_pool.close()
+        _sched_pool = None
     if _pool is not None:
         await _pool.close()
         _pool = None

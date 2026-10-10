@@ -38,6 +38,11 @@ async def lifespan(app: FastAPI):
 
     # 종료
     sched.shutdown(wait=False)
+    # 응답은 나갔지만 아직 발송되지 않은 보호자 푸시(heartbeat 경로의 백그라운드 발송)를 기다린다.
+    # Railway 재배포는 SIGTERM을 보내므로, 이걸 안 하면 그 순간의 푸시가 조용히 사라진다.
+    # ⚠️ DB 풀을 닫기 **전에** 해야 한다(푸시 발송 중 죽은 토큰 무효화가 풀을 쓴다).
+    from services.push_service import drain_background_pushes
+    await drain_background_pushes(timeout=20.0)
     await close_pool()
     logger.info("서버 종료")
 

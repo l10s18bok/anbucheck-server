@@ -1,5 +1,6 @@
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, time as dtime
 import asyncio
+import functools
 import json
 import logging
 
@@ -86,17 +87,21 @@ async def _push_to_guardians(
     alias(보호자가 대상자에게 붙인 별칭)를 seam으로 넘기는 이유: push_fn 람다는
     호출부에서 대상자 단위로 한 번만 만들어지는데 alias는 보호자마다 다르므로,
     람다 클로저에 묶을 수 없고 이 루프 안에서 건네야 한다.
+
+    **설정 조회(DB)는 여기서 끝내고, 발송만** `push_service.dispatch_or_defer`에 맡긴다.
+    heartbeat 요청 경로에서는 수집 통이 열려 있어 발송이 응답 뒤로 미뤄진다 — 그래서 이 함수가
+    돌려주는 시점에는 DB 커넥션이 더 이상 필요하지 않다(발송 callable은 이미 필요한 값을
+    전부 인자로 묶어 둔다). 스케줄러 등 통이 없는 경로는 기존처럼 여기서 발송을 기다린다.
     """
-    coros = []
+    fns = []
     for g in guardians:
         settings = await get_guardian_settings(db, g["guardian_user_id"])
         if not should_send(settings, level):
             continue
         if should_push(settings, level):
             locale = g.get("locale") or "ko_KR"
-            coros.append(push_fn(g["fcm_token"], locale, g.get("alias")))
-    if coros:
-        await asyncio.gather(*coros, return_exceptions=True)
+            fns.append(functools.partial(push_fn, g["fcm_token"], locale, g.get("alias")))
+    await push_service.dispatch_or_defer(fns)
 
 
 async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict) -> dict:
@@ -264,38 +269,6 @@ async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict)
     #
     # ⚠️ 지난 기록 보정(backfill)도 같다. 그 날 기기가 실제로 살아 있었다는 사후
     # 증거이므로 카운터를 리셋하고 아래에서 경고도 해소한다.
-    if is_todays_report:
-        new_suspicious_count = device["suspicious_count"] + 1 if suspicious else 0
-        await db.execute(
-            """UPDATE devices SET
-                last_seen = $1,
-                steps_delta = $2,
-                battery_level = COALESCE($3, battery_level),
-                suspicious_count = $4,
-                updated_at = $5
-               WHERE user_id = $6 AND device_id = $7""",
-            now_dt,
-            steps_delta,
-            battery_level,
-            new_suspicious_count,
-            now_dt,
-            user_id, device_id,
-        )
-    elif suspicious:
-        # 지난 기록이 활동을 증명하지 못했다 — 카운터는 건드리지 않는다.
-        # (회복 전송은 suspicious=false라 아래 else로 떨어져 카운터를 리셋한다.)
-        await db.execute(
-            """UPDATE devices SET battery_level = COALESCE($1, battery_level), updated_at = $2
-               WHERE user_id = $3 AND device_id = $4""",
-            battery_level, now_dt, user_id, device_id,
-        )
-    else:
-        await db.execute(
-            """UPDATE devices SET battery_level = COALESCE($1, battery_level), suspicious_count = 0, updated_at = $2
-               WHERE user_id = $3 AND device_id = $4""",
-            battery_level, now_dt, user_id, device_id,
-        )
-
     # 당일 첫 heartbeat 여부 판정 — heartbeat_logs INSERT 전에 조회해야 정확하다.
     # 기기 로컬 타임존 기준 자정 이후 수신 이력 유무로 판단.
     # 이 플래그는 auto_report / steps 알림 중복 생성을 차단하는 데 쓴다.
@@ -314,48 +287,106 @@ async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict)
     # 's' > '2'라 `>=` 비교를 통과해 버린다. 제외하지 않으면 사용자가 [내 걸음수]를 한 번만
     # 눌러도 그날 auto_report와 "오늘 N보" 알림이 통째로 사라진다.
     # 수동 보고는 key가 NULL이며 기존과 동일하게 당일 기록으로 카운트한다.
+    #
+    # ⚠️ **기기 로컬 자정은 SQL이 아니라 파이썬(위에서 이미 만든 device_tz)으로 계산해 넘긴다.**
+    # 예전에는 `pg_timezone_names`에 LEFT JOIN해 시간대를 해석했는데, 그 뷰는 쿼리마다 전 세계
+    # 시간대 목록(수백 행)을 새로 만든다 — heartbeat 한 건마다 그 비용을 치르고 있었고 폭주 시
+    # DB CPU를 먹는 곳이었다. 시간대는 쓰기 시점에 이미 검증되고(validated_new_timezone) 이 함수가
+    # 위에서 같은 device_tz로 is_backfill을 판정하므로 **판정 기준이 하나로 통일되는** 부수 효과도
+    # 있다. (차이: `US/Pacific` 같은 별칭은 Postgres에 없어 이전 SQL이 서울로 폴백했지만 이제는
+    # 파이썬이 해석한 그대로 쓴다 — is_backfill과 일치하는 방향이다.)
+    local_midnight = datetime.combine(arrival_date, dtime.min, tzinfo=device_tz)
     is_first_today = await db.fetchval(
-        """WITH safe AS (
-               SELECT COALESCE(z.name, 'Asia/Seoul') AS tz
-               FROM (SELECT $2::text AS inp) t
-               LEFT JOIN pg_timezone_names z ON z.name = t.inp
-           )
-           SELECT NOT EXISTS (
-               SELECT 1 FROM heartbeat_logs, safe
+        """SELECT NOT EXISTS (
+               SELECT 1 FROM heartbeat_logs
                WHERE device_id = $1
-                 AND server_ts >= (
-                     (now() AT TIME ZONE safe.tz)::date
-                 )::timestamp AT TIME ZONE safe.tz
+                 AND server_ts >= $2
                  AND (
                      scheduled_key IS NULL
                      OR (
                          scheduled_key NOT LIKE 'recovery%'
                          AND scheduled_key NOT LIKE 'steps%'
-                         AND left(scheduled_key, 10) >= to_char((now() AT TIME ZONE safe.tz)::date, 'YYYY-MM-DD')
+                         AND left(scheduled_key, 10) >= $3
                      )
                  )
            )""",
         device_id,
-        device_tz_name,
+        local_midnight,
+        arrival_date.isoformat(),
     )
 
-    # heartbeat_logs 기록.
-    # scheduled_key가 있는 자동 heartbeat는 UNIQUE 제약 충돌 시(극단적 동시 INSERT)
-    # ON CONFLICT DO NOTHING으로 조용히 스킵 — 이미 SELECT dedup에서 거른 뒤라서
-    # 실제로 도달할 가능성은 낮지만 정합성 보장용 defense-in-depth.
-    await db.execute(
-        """INSERT INTO heartbeat_logs
-           (device_id, steps_delta, suspicious, battery_level, client_ts, server_ts, scheduled_key)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           ON CONFLICT DO NOTHING""",
-        device_id,
-        steps_delta,
-        int(suspicious),
-        battery_level,
-        payload["timestamp"],
-        now_dt,
-        scheduled_key,
-    )
+    # heartbeat_logs 기록 + devices 갱신 — **한 트랜잭션, INSERT가 먼저다.**
+    #
+    # 순서의 이유(중복 레이스 차단): 예전에는 SELECT로 중복을 거른 뒤 devices를 갱신하고 나중에
+    # `INSERT ... ON CONFLICT DO NOTHING`을 했는데, **INSERT 결과를 확인하지 않아** 같은
+    # (device_id, scheduled_key)의 두 요청이 동시에 SELECT를 통과하면 둘 다 보호자 푸시·알림
+    # 저장 같은 부수효과를 실행했다. 과부하로 클라이언트가 타임아웃 재시도를 하면(첫 요청은 서버에서
+    # 아직 처리 중) 정확히 이 상황이 된다. 이제 INSERT를 **선점**으로 쓴다: UNIQUE 충돌을 만난
+    # 요청은 먼저 들어간 요청이 커밋될 때까지 기다렸다가 `RETURNING`이 비어 돌아오고, 그 요청은
+    # 아래에서 부수효과 없이 200만 돌려준다.
+    #
+    # 트랜잭션으로 묶는 이유: INSERT가 먼저 커밋된 뒤 devices 갱신 전에 프로세스가 죽으면, 재시도가
+    # 위쪽 SELECT dedup에 걸려 **last_seen이 영영 갱신되지 않는다**(= 정상 기기가 미수신으로
+    # 판정된다). 둘이 함께 커밋되거나 함께 사라져야 한다. 트랜잭션 안에 네트워크 호출은 없다.
+    async with db.transaction():
+        inserted_id = await db.fetchval(
+            """INSERT INTO heartbeat_logs
+               (device_id, steps_delta, suspicious, battery_level, client_ts, server_ts, scheduled_key)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)
+               ON CONFLICT DO NOTHING
+               RETURNING id""",
+            device_id,
+            steps_delta,
+            int(suspicious),
+            battery_level,
+            payload["timestamp"],
+            now_dt,
+            scheduled_key,
+        )
+        # manual=true는 사용자의 의도적 액션이라 dedup 대상이 아니다(위 SELECT 가드와 같은 기준).
+        if inserted_id is None and not manual and scheduled_key:
+            logger.info(
+                f"[heartbeat dedup] 동시 중복 차단 device_id={device_id} scheduled_key={scheduled_key}"
+            )
+            return {
+                "status": "ok",
+                "server_time": datetime.now(KST).strftime("%Y-%m-%dT%H:%M:%S+09:00"),
+                "heartbeat_hour": device["heartbeat_hour"],
+                "heartbeat_minute": device["heartbeat_minute"],
+            }
+
+        if is_todays_report:
+            new_suspicious_count = device["suspicious_count"] + 1 if suspicious else 0
+            await db.execute(
+                """UPDATE devices SET
+                    last_seen = $1,
+                    steps_delta = $2,
+                    battery_level = COALESCE($3, battery_level),
+                    suspicious_count = $4,
+                    updated_at = $5
+                   WHERE user_id = $6 AND device_id = $7""",
+                now_dt,
+                steps_delta,
+                battery_level,
+                new_suspicious_count,
+                now_dt,
+                user_id, device_id,
+            )
+        elif suspicious:
+            # 지난 기록이 활동을 증명하지 못했다 — 카운터는 건드리지 않는다.
+            # (회복 전송은 suspicious=false라 아래 else로 떨어져 카운터를 리셋한다.)
+            await db.execute(
+                """UPDATE devices SET battery_level = COALESCE($1, battery_level), updated_at = $2
+                   WHERE user_id = $3 AND device_id = $4""",
+                battery_level, now_dt, user_id, device_id,
+            )
+        else:
+            await db.execute(
+                """UPDATE devices SET battery_level = COALESCE($1, battery_level), suspicious_count = 0, updated_at = $2
+                   WHERE user_id = $3 AND device_id = $4""",
+                battery_level, now_dt, user_id, device_id,
+            )
+
 
     # 지난 기록 보정 — 이력 적재와 생존 확인까지만 하고 끝낸다.
     #

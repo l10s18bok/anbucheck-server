@@ -1,9 +1,11 @@
 import asyncio
+import contextvars
 import json
 import logging
 import os
 import time
-from typing import Optional
+from concurrent.futures import ThreadPoolExecutor
+from typing import Awaitable, Callable, Optional
 
 from i18n.messages import get_message, get_steps_message
 from services.alias import clean_alias
@@ -11,6 +13,24 @@ from services.alias import clean_alias
 logger = logging.getLogger(__name__)
 
 _firebase_app = None
+
+# ─────────────────────────────────────────────────────────────
+# FCM 전용 스레드풀
+#
+# messaging.send는 블로킹 HTTP라 스레드에서 돌려야 한다. 예전에는 asyncio.to_thread(기본
+# executor)를 썼는데, 그 크기는 min(32, cpu_count+4)라 **컨테이너 사양에 따라 달라지고**
+# (작은 사양이면 스케줄러의 동시성 20보다 작다) Discord 알림·IAP 검증 같은 다른 to_thread
+# 호출과도 같은 풀을 나눠 썼다. 크기를 명시한 전용 풀로 분리해 FCM 폭주가 그 둘을 굶기지 않게 한다.
+#
+# firebase_admin의 HTTP 세션 풀(requests 기본 maxsize 10)보다 크면 연결을 만들었다 버리는
+# 낭비가 생기므로 기본값을 20으로 두되 env로 조정한다(FCM_THREADS).
+# ─────────────────────────────────────────────────────────────
+_FCM_THREADS = int(os.getenv("FCM_THREADS", "20"))
+_FCM_EXECUTOR = ThreadPoolExecutor(max_workers=_FCM_THREADS, thread_name_prefix="fcm")
+
+# FCM HTTP 호출 타임아웃(초). SDK 기본값은 120초라 응답 없는 호출 하나가 스레드를 2분간 붙잡아
+# 풀 전체를 굳게 만들 수 있다.
+_FCM_HTTP_TIMEOUT = float(os.getenv("FCM_HTTP_TIMEOUT", "10"))
 
 
 def _init_firebase() -> None:
@@ -29,7 +49,7 @@ def _init_firebase() -> None:
 
         cred_dict = json.loads(creds_json)
         cred = credentials.Certificate(cred_dict)
-        _firebase_app = firebase_admin.initialize_app(cred)
+        _firebase_app = firebase_admin.initialize_app(cred, options={"httpTimeout": _FCM_HTTP_TIMEOUT})
         logger.info("Firebase 초기화 완료")
     except Exception as e:
         logger.error(f"Firebase 초기화 실패: {e}")
@@ -59,6 +79,93 @@ _LEVEL_LABELS = {
 
 # 대상자 invite_code를 함께 로깅할 레벨 (보호자가 어느 대상자 때문에 알림을 받았는지 식별용)
 _LEVELS_WITH_SUBJECT = {"CAUTION", "WARNING", "URGENT", "EMERGENCY"}
+
+
+# ─────────────────────────────────────────────────────────────
+# 응답 뒤로 미루는 보호자 푸시 (API 요청 경로 전용)
+#
+# heartbeat 요청은 DB 작업을 끝낸 뒤에도 보호자 푸시를 await하느라 **DB 커넥션을 쥔 채**
+# FCM 왕복(수백 ms)을 기다렸다. 풀이 10개뿐이라 이것이 API 처리량의 천장(분당 약 1,500건)이었고,
+# 클라이언트 응답도 그만큼 늦었다. 푸시는 안부 수신의 성공 여부와 무관하므로(실패는 어차피 삼킨다)
+# 응답을 먼저 돌려주고 뒤에서 보낸다.
+#
+# 동작:
+#   1. 라우터가 begin_deferred_pushes()로 수집 통을 연다(ContextVar — 이 요청에만 보인다).
+#   2. heartbeat_service._push_to_guardians가 통이 열려 있으면 발송을 **즉시 하지 않고 담는다**.
+#      (설정 조회 등 DB 작업은 그 자리에서 끝낸다 — 커넥션이 필요한 일은 여기서 모두 끝나야 한다.)
+#   3. 라우터가 끝나면 spawn_deferred_pushes()가 별도 태스크로 발송한다. 이 태스크는 요청의
+#      DB 커넥션을 **절대 쓰지 않는다**(그 시점엔 이미 풀에 반납됐다).
+#
+# 통이 열려 있지 않은 경로(스케줄러·긴급 요청 등)는 기존대로 즉시 await한다 — 스케줄러는 처리
+# 시간 측정과 동시성 제한이 필요하고, 긴급(SOS)은 응답 전에 발송이 시작돼야 한다.
+#
+# ⚠️ 같은 요청 안의 푸시 **그룹 순서는 보존**한다(정상 복귀 → 오늘 안부 확인 순). 그룹 안은
+# 병렬이다.
+# ─────────────────────────────────────────────────────────────
+_deferred_groups: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
+    "deferred_push_groups", default=None
+)
+# create_task의 결과는 약한 참조만 남는다 — 전역 set에 붙들어 두지 않으면 실행 도중 GC될 수 있다.
+_background_tasks: set = set()
+
+
+def begin_deferred_pushes():
+    """수집 통을 열고 (통, 토큰)을 돌려준다. 끝나면 end_deferred_pushes(토큰)을 부른다."""
+    groups: list = []
+    return groups, _deferred_groups.set(groups)
+
+
+def end_deferred_pushes(token) -> None:
+    _deferred_groups.reset(token)
+
+
+def current_deferred_groups() -> Optional[list]:
+    """수집 통이 열려 있으면 그 통, 아니면 None(= 즉시 발송 경로)."""
+    return _deferred_groups.get()
+
+
+async def _run_push_groups(groups: list) -> None:
+    for group in groups:
+        try:
+            await asyncio.gather(*(fn() for fn in group), return_exceptions=True)
+        except Exception as e:  # noqa: BLE001 — 백그라운드 태스크는 절대 죽어서 조용히 사라지면 안 된다
+            logger.error(f"[지연 푸시] 그룹 발송 중 예외: {e}")
+
+
+def spawn_deferred_pushes(groups: list) -> None:
+    """수집된 푸시 그룹을 응답과 무관하게 백그라운드에서 발송한다."""
+    if not groups:
+        return
+    task = asyncio.get_running_loop().create_task(_run_push_groups(groups))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+async def drain_background_pushes(timeout: float = 20.0) -> None:
+    """종료 전에 남은 백그라운드 푸시가 끝나기를 기다린다.
+
+    Railway 재배포는 SIGTERM을 보낸다. 이걸 기다리지 않으면 그 순간 응답은 나갔지만 발송되지
+    않은 보호자 푸시가 조용히 사라진다. DB 풀을 닫기 **전에** 호출해야 한다.
+    """
+    pending = [t for t in _background_tasks if not t.done()]
+    if not pending:
+        return
+    logger.info(f"[종료] 백그라운드 푸시 {len(pending)}건 완료 대기 (최대 {timeout:.0f}s)")
+    await asyncio.wait(pending, timeout=timeout)
+
+
+PushFn = Callable[[], Awaitable[object]]
+
+
+async def dispatch_or_defer(fns: list) -> None:
+    """푸시 호출(인자 없는 callable) 묶음을 지금 보내거나, 수집 통이 열려 있으면 담는다."""
+    if not fns:
+        return
+    groups = _deferred_groups.get()
+    if groups is not None:
+        groups.append(fns)
+        return
+    await asyncio.gather(*(fn() for fn in fns), return_exceptions=True)
 
 
 def decorate_body(body: str, alias: Optional[str]) -> str:
@@ -161,7 +268,7 @@ async def send_push(
             ),
             token=fcm_token,
         )
-        await asyncio.to_thread(messaging.send, message)
+        await asyncio.get_running_loop().run_in_executor(_FCM_EXECUTOR, messaging.send, message)
         logger.info(f"{_format_push_log_prefix(fcm_token, data)} 발송 완료")
         return True
     except Exception as e:
