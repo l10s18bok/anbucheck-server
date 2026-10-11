@@ -440,11 +440,34 @@ async def push_urgent_secondary(fcm_token: str, subject_user_id: int, days: int 
     )
 
 
-async def push_resolved(fcm_token: str, subject_user_id: int, sound: Optional[str] = "default", invite_code: str | None = None, locale: str = "ko_KR", alias: str | None = None) -> bool:
+async def push_resolved(fcm_token: str, subject_user_id: int, sound: Optional[str] = "default", invite_code: str | None = None, locale: str = "ko_KR", alias: str | None = None, steps: int | None = None) -> bool:
+    """정상 복귀 Push. 본문은 걸음수가 있으면 "오늘 N보를 걸으셨습니다"로 나간다.
+
+    제목("✅ 정상 복귀")이 이미 "경고가 풀렸다"를 말하므로, 본문의 "정상적으로 확인되었습니다"는
+    같은 말의 되풀이다. 그 자리에 걸음수를 넣으면 접힌 알림 한 화면에서 복귀와 걸음수가 함께
+    보인다. `push_auto_report`와 같은 설계다 — 제목은 고정하고 본문만 바꾸며, 걸음수가 없으면
+    정형 문구로 폴백한다.
+
+    **이유:** 경고가 해소되는 날은 `auto_report`를 생략한다(같은 초에 "정상 복귀"와 "안부 확인
+    완료"가 겹치는 것을 막기 위해). 그러면 그날 걸음수가 담길 푸시가 사라진다. 몇 시간 늦었을 뿐인
+    같은 날 안부라면 보호자에게 가장 구체적인 안심 신호가 걸음수다.
+
+    ⚠️ **호출부는 "오늘 날짜의 정시 전송"일 때만 steps를 넘긴다**(heartbeat_service의
+    `is_todays_report`). 회복 전송은 걸음수가 없고, 지난 기록 보정(backfill)의 걸음수는 어제 것이라
+    오늘 수치처럼 보이면 오정보다. 수동 보고는 "수동 안부 확인" 푸시가 따로 나간다.
+
+    ⚠️ **걸음수 가드(`> 0`)는 `push_auto_report`·steps 알림 저장 조건과 문자 그대로 같아야 한다.**
+    0보나 권한 거부(None)를 안심 문구로 내보내면 거짓 안심이 된다 — 그때는 정형 문구로 폴백한다.
+    notification_events의 "정상" 카드 본문은 바꾸지 않는다(보호자 간 공유 데이터, 걸음수 카드는 따로 있다).
+    """
+    if steps is not None and steps > 0:
+        body = get_steps_message(locale, steps)
+    else:
+        body = get_message(locale, "push_resolved_body")
     return await send_push(
         fcm_token,
         title=get_message(locale, "push_resolved_title"),
-        body=decorate_body(get_message(locale, "push_resolved_body"), alias),
+        body=decorate_body(body, alias),
         data={"type": "alert_resolved", "subject_user_id": str(subject_user_id), "invite_code": invite_code or ""},
         sound=sound,
     )

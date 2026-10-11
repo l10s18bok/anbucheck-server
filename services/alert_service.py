@@ -212,7 +212,7 @@ async def clear_all_alerts(
     }
 
 
-async def resolve_active_alerts(db: asyncpg.Connection, subject_user_id: int, include_emergency: bool = False) -> list[str]:
+async def resolve_active_alerts(db: asyncpg.Connection, subject_user_id: int, include_emergency: bool = False, steps: int | None = None) -> list[str]:
     """heartbeat 수신 시 활성 경고 해소 처리, 보호자 Push 발송 (DND 적용)
 
     include_emergency=True  — 대상자가 누른 SOS(`note='emergency_request'`)까지 해소한다.
@@ -227,6 +227,9 @@ async def resolve_active_alerts(db: asyncpg.Connection, subject_user_id: int, in
 
     include_emergency=False — 지난 기록 보정(backfill) 전용. 그건 "그 날 살아 있었다"는
       **사후** 증거라 지금의 SOS 상태를 말해 주지 못하므로 긴급은 남긴다.
+
+    steps — "정상 복귀" 푸시 본문에 실을 오늘 걸음수. **오늘 날짜의 정시 전송**일 때만 넘긴다
+      (회복 전송·지난 기록 보정·수동 보고는 None). 상세는 push_service.push_resolved.
     """
     from services.heartbeat_service import _save_notification_event, _get_active_guardians, _get_invite_code, _push_to_guardians
 
@@ -267,7 +270,7 @@ async def resolve_active_alerts(db: asyncpg.Connection, subject_user_id: int, in
     )
     await _push_to_guardians(
         db, guardians, "info",
-        lambda token, locale, alias: push_service.push_resolved(token, subject_user_id, invite_code=invite_code, locale=locale, alias=alias),
+        lambda token, locale, alias: push_service.push_resolved(token, subject_user_id, invite_code=invite_code, locale=locale, alias=alias, steps=steps),
     )
 
     return resolved_levels

@@ -695,6 +695,8 @@ Response: 200 OK
   - `battery_level` < 20% + 기존 info 경고 없으면 → 정보 등급 1회 발송 (중복 방지, DND 적용)
   - `suspicious` = false → `resolve_active_alerts` 호출 후 반환된 `resolved_levels` 기준 분기:
     - caution / warning / urgent 중 **하나라도** 해소 → "정상 복귀" Push (auto_report 중복이라 스킵)
+        - **"정상 복귀" Push 본문은 같은 날 정시 전송이면 걸음수로 나간다**(2026-10). 제목 `✅ 정상 복귀`가 이미 "경고가 풀렸다"를 말하므로 본문을 `noti_steps_body`("오늘 N보를 걸으셨습니다")로 **교체**한다 — 접힌 알림 한 화면에서 복귀와 걸음수가 함께 보이고, 위에서 `auto_report`를 생략한 날 걸음수가 담길 유일한 푸시가 된다. `push_auto_report`와 같은 설계(제목 고정·본문만 교체·걸음수 없으면 폴백).
+        - ⚠️ **오늘 날짜의 정시 전송(`is_todays_report`)이고 `steps > 0`일 때만.** 회복 전송(걸음수 없음)·지난 기록 보정(어제 걸음수가 오늘 수치처럼 보임)·수동 보고(자체 푸시가 따로 있음)·0보/권한 거부(거짓 안심)는 기존 `push_resolved_body`. 가드는 `auto_report`·`steps` 알림 생성 조건과 문자 그대로 같다. 앱 알림 목록의 "정상" 카드 본문은 바꾸지 않는다.
     - info(배터리)만 해소 또는 해소 없음:
       - `manual = true` → "수동 안부 확인" Push (사용자 의도적 액션이라 매번 발송, is_first_today 가드 없음)
       - `manual = false` → "오늘 안부 확인 완료" Push. **가드는 `not serious_resolved and is_todays_report`뿐이며 `is_first_today`는 걸려 있지 않다**

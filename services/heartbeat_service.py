@@ -447,7 +447,15 @@ async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict)
             #    당시 근거였던 "사다리가 매일 리셋된다"는 과장이었다 — 실제로는 그날
             #    정시 전송까지 실패한 날에만 한 칸 지연된다(위 카운터 주석 참조).
             #    다시 게이팅하지 말 것.
-            resolved_levels = await alert_service.resolve_active_alerts(db, user_id, include_emergency=True)
+            #
+            # 걸음수는 **오늘 날짜의 정시 전송일 때만** "정상 복귀" 푸시 본문에 싣는다. 몇 시간 늦었을 뿐인
+            # 같은 날 안부라면 보호자에게 가장 구체적인 안심 신호가 걸음수이고, 아래에서 auto_report가
+            # 생략되므로 이 푸시가 그날 걸음수가 담길 유일한 푸시다. 회복 전송(걸음수 없음)과
+            # 지난 기록 보정(어제 걸음수)은 여기로 오지 않거나 steps가 None이다.
+            resolved_levels = await alert_service.resolve_active_alerts(
+                db, user_id, include_emergency=True,
+                steps=steps_delta if is_todays_report else None,
+            )
             # caution/warning/urgent가 해소되면 alert_service가 이미 "정상 복귀"(alert_resolved)
             # Push를 발송한다. 그 위에 auto_report까지 보내면 "정상 복귀" + "오늘 안부 확인 완료"
             # 두 알림이 같은 초에 도착해 보호자 화면이 지저분해진다.
