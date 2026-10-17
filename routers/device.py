@@ -188,7 +188,7 @@ async def sync_my_steps(
     user: dict = Depends(require_subject_feature),
     db: asyncpg.Connection = Depends(get_db),
 ):
-    """[내 걸음수] — 지금까지의 당일 걸음수를 적재하고 최근 N일 이력을 돌려준다.
+    """[내 걸음수] — 최근 N일 이력을 돌려주되 오늘 칸에 요청의 당일 걸음수를 얹는다(저장하지 않음).
 
     ⚠️ **안부 보고(POST /heartbeat)와 별개 경로다.** 이 요청은 last_seen을 갱신하지 않고
     보호자 Push도 보내지 않는다 — 사용자가 걸음수를 확인한 것과 "오늘 안부가 확인됐다"는
