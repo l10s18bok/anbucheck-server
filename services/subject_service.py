@@ -343,54 +343,36 @@ async def record_steps_snapshot(
     steps_delta: int,
     days: int,
 ) -> list[int | None]:
-    """[내 걸음수] 버튼 — 그 시점까지의 당일 누적 걸음수를 적재하고 N일 이력을 돌려준다.
+    """[내 걸음수] 버튼 — N일 이력을 돌려주되 오늘 칸에만 요청의 당일 걸음수를 얹는다.
 
-    ⚠️ **이것은 안부 보고가 아니다.** 다음 셋을 의도적으로 하지 않는다:
-      · devices.last_seen 갱신 — 갱신하면 버튼을 누른 것만으로 미수신 체크(+2h)가
-        무력화되어 대상자 안전망 푸시와 보호자 경고가 조용히 사라진다. 걸음수 조회가
-        안부 보고를 대신했다고 착각하게 만드는 방향이라 "일관성 수정"으로 합치지 말 것.
-      · devices.steps_delta / suspicious_count 갱신 — 안부 판정 입력값이다.
-      · 보호자 Push(auto_report / steps) 발송.
+    ⚠️ **아무것도 저장하지 않는다(2026-10-17 변경).** 예전에는 `steps_<날짜>` 키로
+    heartbeat_logs에 하루 1행을 적재했는데, 그러면 정시 안부가 오기 전에 보호자 폰
+    차트에 오늘 막대가 먼저 나타나 "예약 20:00인데 왜 벌써 있나"라는 혼란을 만들었다.
+    이제 오늘 값은 이 응답에만 존재하고, 보호자에게는 정시 안부가 도착한 뒤에야 보인다.
+    저장 코드를 되살리지 말 것. 과거에 적재된 `steps_` 행은 그대로 두며 읽기에서 계속
+    집계된다.
 
-    적재는 heartbeat_logs에 "steps_<기기 로컬 날짜>" 키로 **하루 1행**만 남긴다.
-    걸음수는 자정 누적값이라 단조 증가하므로 GREATEST로 최댓값만 유지하며, 나중에 도착한
-    진짜 heartbeat가 더 크면 차트의 MAX 집계에서 자연히 그쪽이 이긴다.
-    이 행은 heartbeat_service의 is_first_today 판정에서 제외된다(steps% 예외).
+    안부 보고가 아니라는 점은 그대로다: last_seen·devices.steps_delta·suspicious_count를
+    건드리지 않고 보호자 Push도 보내지 않는다(미수신 체크 +2h 무력화 방지).
+
+    오늘 칸은 max(저장된 값, 요청 값)이다 — 이미 정시 안부가 더 큰 값을 올렸다면 그쪽이 이긴다.
     """
     row = await _get_own_device_row(db, user_id)
     device_id = row["device_id"]
     if not device_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="기기 정보를 찾을 수 없습니다")
 
-    try:
-        tz = ZoneInfo(row["timezone"] or "Asia/Seoul")
-    except Exception:
-        tz = ZoneInfo("Asia/Seoul")
-    now_local = datetime.now(tz)
-    key = f"steps_{now_local.date().isoformat()}"
-
-    # ON CONFLICT 대상이 partial unique index라 추론 조건(WHERE)까지 그대로 적어야 한다.
-    await db.execute(
-        """INSERT INTO heartbeat_logs
-           (device_id, steps_delta, suspicious, battery_level, client_ts, server_ts, scheduled_key)
-           VALUES ($1, $2, 0, NULL, $3, NOW(), $4)
-           ON CONFLICT (device_id, scheduled_key) WHERE scheduled_key IS NOT NULL
-           DO UPDATE SET steps_delta = GREATEST(
-               COALESCE(heartbeat_logs.steps_delta, 0), EXCLUDED.steps_delta
-           )""",
-        device_id,
-        steps_delta,
-        now_local.isoformat(),
-        key,
-    )
-
-    return await get_step_history(
+    history = await get_step_history(
         db,
         device_id=device_id,
         tz_name=row["timezone"] or "Asia/Seoul",
         user_created_at=row["created_at"],
         days=days,
     )
+    if history:
+        # index 마지막 = 오늘. 등록 전(None)일 수는 없지만 방어적으로 0 취급.
+        history[-1] = max(history[-1] or 0, steps_delta)
+    return history
 
 
 async def get_step_history_for_self(
