@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 앱 심사용 가상 대상자 heartbeat — 10분마다 tick. 설치·해제는 README.md -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>kr.co.anbucheck.review-demo</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/macmini/.pyenv/versions/3.10.0/bin/python3</string>
+		<string>/Users/macmini/Project/Anbu/anbucheck-server/tools/review_demo/review_demo_subject.py</string>
+		<string>tick</string>
+	</array>
+	<key>StartInterval</key>
+	<integer>600</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>/Users/macmini/.anbu-review-demo/run.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/macmini/.anbu-review-demo/run.log</string>
+</dict>
+</plist>
