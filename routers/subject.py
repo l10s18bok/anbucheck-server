@@ -62,6 +62,7 @@ async def list_subjects(
                 heartbeat_minute=s.get("heartbeat_minute", 0),
                 battery_level=s.get("battery_level"),
                 weekly_steps=s.get("weekly_steps", []),
+                utc_offset_minutes=s.get("utc_offset_minutes"),
             )
         )
     return SubjectListOut(

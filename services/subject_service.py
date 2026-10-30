@@ -117,6 +117,7 @@ async def get_subjects(db: asyncpg.Connection, guardian_user_id: int) -> dict:
                 "heartbeat_minute": row["heartbeat_minute"] if row["heartbeat_minute"] is not None else 0,
                 "battery_level": row["battery_level"],
                 "weekly_steps": weekly_steps,
+                "utc_offset_minutes": utc_offset_minutes(row["timezone"]),
             }
         )
 
@@ -219,6 +220,24 @@ async def _get_last_seen(db: asyncpg.Connection, subject_user_id: int) -> str | 
     return _to_utc_str(row["last_seen"]) if row else None
 
 
+def _resolve_tz(tz_name: str | None) -> ZoneInfo:
+    """걸음수 날짜를 나누는 대상자 시간대. 없거나 알 수 없는 이름이면 서울."""
+    try:
+        return ZoneInfo(tz_name or "Asia/Seoul")
+    except Exception:
+        return ZoneInfo("Asia/Seoul")
+
+
+def utc_offset_minutes(tz_name: str | None) -> int:
+    """대상자 시간대의 지금 UTC 시차(분). 서머타임을 반영한다.
+
+    보호자 앱이 자기 기기 시차와 비교해, 다르면 걸음수 차트 라벨에 '현지 기준'을 붙인다.
+    차트가 실제로 쓰는 시간대(_resolve_tz)와 같은 값이어야 하므로 폴백도 공유한다.
+    """
+    offset = datetime.now(_resolve_tz(tz_name)).utcoffset()
+    return int(offset.total_seconds() // 60) if offset else 0
+
+
 async def get_step_history(
     db: asyncpg.Connection,
     device_id: str | None,
@@ -243,11 +262,7 @@ async def get_step_history(
     if not device_id:
         return [None] * days
 
-    try:
-        tz = ZoneInfo(tz_name or "Asia/Seoul")
-    except Exception:
-        tz = ZoneInfo("Asia/Seoul")
-        tz_name = "Asia/Seoul"
+    tz = _resolve_tz(tz_name)
     today = datetime.now(tz).date()
     start_date = today - timedelta(days=days - 1)
     created_date = user_created_at.astimezone(tz).date()

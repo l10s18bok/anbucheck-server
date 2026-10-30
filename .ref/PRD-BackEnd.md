@@ -508,7 +508,9 @@ Response: 200 OK
       "device_id": "uuid-v4",
       "heartbeat_hour": 18,
       "heartbeat_minute": 0,
-      "battery_level": 85
+      "battery_level": 85,
+      "weekly_steps": [5200, 6100, null, 0, 7300, 8100, 4200],
+      "utc_offset_minutes": 540
     }
   ],
   "max_subjects": 5,
@@ -524,6 +526,7 @@ Response: 200 OK
 - `heartbeat_hour`, `heartbeat_minute`: 대상자의 heartbeat 예약 시각
 - `battery_level`: 마지막으로 수신한 배터리 잔량 (0~100, 한 번도 받지 못했으면 `null`). 배터리 값을 싣지 않은 heartbeat는 이 값을 덮어쓰지 않는다(§4.6)
 - `weekly_steps`: 대상자 로컬 타임존 기준 최근 7일 일별 최대 걸음수 배열 (index 0 = 6일 전, 마지막 = 오늘). `users.created_at` 이전 날짜는 `null`(등록 전), 이후 heartbeat 없는 날은 `0`
+- `utc_offset_minutes`: `weekly_steps`·30일 이력의 날짜를 나눈 대상자 시간대(`_resolve_tz` — 없거나 알 수 없으면 서울)의 **지금** UTC 시차(분, 서머타임 반영. 예: 서울 `540`, 미국 서부 여름 `-420`). 보호자 앱이 자기 기기 시차와 비교해 다르면 차트 하단 라벨을 "지난 7일 · 대상자의 현지 시각 기준"으로 바꾼다 — 막대 날짜가 보호자 날짜와 어긋나기 때문이다(2026-10-30). 이름이 아니라 시차인 이유: `Asia/Seoul`과 `Asia/Tokyo`처럼 이름이 달라도 날짜 경계가 같으면 표시가 필요 없다
 - 이름 없음 — 클라이언트가 로컬 별칭과 `invite_code`를 매칭하여 표시. **`guardians.alias`(§4.4.1)를 응답에 포함하지 않는 것은 의도**다 — 별칭의 원본은 클라 로컬이고 서버 사본은 Push 렌더링 전용이라, 응답에 내려주면 "어느 쪽이 원본인가"가 모호해진다. 재설치 시 별칭 복원 기능이 필요해지면 그때 별도 설계로 열 것
 
 **`weekly_steps` / 30일 걸음수 이력 타임존 처리 (`subject_service.get_step_history`)**:

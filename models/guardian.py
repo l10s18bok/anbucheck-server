@@ -35,6 +35,9 @@ class SubjectOut(BaseModel):
     # 최근 7일 일별 걸음수. index 0 = 6일 전, index 6 = 오늘 (대상자 로컬 타임존 기준).
     # users.created_at 이전 날짜는 None, 이후인데 heartbeat 없으면 0.
     weekly_steps: list[Optional[int]] = []
+    # 걸음수 날짜를 나눈 대상자 시간대의 지금 UTC 시차(분). 보호자 앱이 자기 시차와 다르면
+    # 차트 라벨에 '현지 기준'을 붙인다. 구버전 앱은 이 필드를 무시한다.
+    utc_offset_minutes: Optional[int] = None
 
 
 class SubjectLinkOut(BaseModel):
