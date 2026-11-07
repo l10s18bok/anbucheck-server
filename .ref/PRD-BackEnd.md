@@ -216,7 +216,7 @@ heartbeat 수신 → last_seen 갱신
   │   · alerts 테이블: alert_level='urgent', note='emergency_request'
   │   · notification_events 테이블: message_key='emergency'
   │     (message 있으면 message_params.note에 원문 저장 — optional, max 100)
-  ├─ 연결된 보호자 전원에게 긴급 Push 발송 (DND 무시, 구독 만료 무관)
+  ├─ 구독 활성 보호자 전원에게 긴급 Push 발송 (DND 무시, 구독 만료 보호자는 제외 — 의도)
   │   (message 있으면 Push 본문을 대상자 원문으로 치환, 제목은 로케일별 정형 유지)
   └─ 기존 카운터(suspicious_count, days_inactive) 변경하지 않음
 ```
