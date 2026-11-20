@@ -49,6 +49,30 @@ LOCK_CLEANUP_LOGS = 5        # heartbeat_logs 30일 초과 삭제
 LOCK_IOS_HB_TRIGGER = 6      # iOS 예약시각 heartbeat 트리거 푸시
 LOCK_EARLY_SAFETY_NET = 7    # Android 예약시각 +60m 조기 미전송 알림
 
+# 스케줄러 락 단계(커넥션 획득 + pg_try_advisory_lock)의 시간 상한(초).
+# 락 쿼리는 가장 가벼운 쿼리라 정상이면 수 ms다. 이 상한을 넘으면 DB(또는 그 사이 내부망)가
+# 응답하지 않는 것으로 보고 잡을 즉시 끝낸다 — 60초(DB_COMMAND_TIMEOUT)까지 기다리면 다음
+# tick이 "겹침"으로 버려진다.
+SCHED_LOCK_TIMEOUT: float = float(os.environ.get("SCHED_LOCK_TIMEOUT", "10"))
+
+# 락 단계에서 "DB에 닿지 못함"으로 보는 예외. asyncio.TimeoutError는 3.11+에서 TimeoutError(OSError 하위).
+_DB_UNREACHABLE: tuple[type[BaseException], ...] = (
+    asyncio.TimeoutError,
+    OSError,
+    asyncpg.PostgresConnectionError,
+    asyncpg.InterfaceError,
+    asyncpg.CannotConnectNowError,
+    asyncpg.TooManyConnectionsError,
+)
+
+
+class DbUnreachableError(Exception):
+    """스케줄러 락 단계에서 DB가 응답하지 않았다. 원래 예외는 __cause__에 있다.
+
+    잡 본문의 오류와 구분하기 위한 전용 타입이다 — 스케줄러는 이 예외를 잡 오류로 알리지 않고
+    "DB 응답 없음 / 복구" 두 건으로 묶어 알린다(services/db_outage.py).
+    """
+
 
 async def get_db():
     """FastAPI 의존성 — 풀에서 연결 획득 후 요청 완료 시 반환.
@@ -96,21 +120,47 @@ async def try_advisory_lock(key: int):
     - try/finally로 반드시 unlock + 커넥션 반납 → 풀로 돌아간 커넥션에 락이 남는
       누수를 차단. (커넥션을 그냥 닫아도 세션 종료로 락은 풀리지만, 풀 재사용을
       위해 명시적으로 unlock 후 release 한다.)
+
+    ⚠️ DB 무응답 대비 (2026-11-20 실측 — 내부망이 3분 40초 끊겼다):
+    - 커넥션 획득과 락 쿼리에 `SCHED_LOCK_TIMEOUT` 상한을 둔다. 넘으면 `DbUnreachableError`를
+      던져 잡이 그 자리에서 끝나고, 다음 tick이 매분 다시 시도한다.
+    - 락 쿼리가 실패한 커넥션은 반납 전에 **`terminate()`로 끊는다.** asyncpg는 타임아웃된
+      쿼리의 취소가 끝날 때까지 `pool.release`가 **제한 없이** 기다리는데, 그 취소도 같은 DB에
+      접속해야 끝나서 DB가 돌아올 때까지 잡이 붙잡힌다(그날 60초 타임아웃이 3분 40초 뒤에야
+      올라왔고 그 사이 tick 3개가 "겹침"으로 버려졌다). 끊으면 세션 종료로 락도 함께 풀린다.
     """
     pool = get_sched_pool()
-    conn = await pool.acquire()
-    acquired = False
     try:
-        acquired = await conn.fetchval("SELECT pg_try_advisory_lock($1)", key)
+        conn = await pool.acquire(timeout=SCHED_LOCK_TIMEOUT)
+    except _DB_UNREACHABLE as e:
+        raise DbUnreachableError(f"스케줄러 커넥션 획득 실패 ({type(e).__name__})") from e
+    acquired = False
+    healthy = False  # 락 쿼리까지 정상 왕복했는가 — False면 반납 전에 끊는다
+    try:
+        try:
+            acquired = await conn.fetchval(
+                "SELECT pg_try_advisory_lock($1)", key, timeout=SCHED_LOCK_TIMEOUT
+            )
+        except _DB_UNREACHABLE as e:
+            raise DbUnreachableError(f"락 쿼리 무응답 ({type(e).__name__})") from e
+        healthy = True
         yield acquired
     finally:
-        if acquired:
+        if healthy and acquired:
             try:
-                await conn.fetchval("SELECT pg_advisory_unlock($1)", key)
+                await conn.fetchval(
+                    "SELECT pg_advisory_unlock($1)", key, timeout=SCHED_LOCK_TIMEOUT
+                )
             except Exception:
-                # unlock 실패해도 커넥션 반납 시 세션 종료로 락은 풀린다.
-                pass
-        await pool.release(conn)
+                # unlock이 실패하면 끊는다 — 세션 종료로 락이 풀리고, 반납이 취소 대기에 걸리지 않는다.
+                healthy = False
+        if not healthy:
+            conn.terminate()
+        try:
+            await pool.release(conn, timeout=SCHED_LOCK_TIMEOUT)
+        except Exception as e:  # noqa: BLE001 — 반납 실패가 잡 결과를 덮어쓰지 않게 한다
+            # asyncpg는 반납(reset) 실패 시 커넥션을 스스로 끊는다. 풀은 다음 acquire에서 새로 연다.
+            logger.warning("스케줄러 락 커넥션 반납 실패: %s", e)
 
 
 async def init_pool() -> None:

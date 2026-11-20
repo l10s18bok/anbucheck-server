@@ -28,6 +28,7 @@ from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MAX_INSTANCES, EVENT_J
 import asyncpg
 
 from database import (
+    DbUnreachableError,
     get_sched_pool,
     try_advisory_lock,
     LOCK_HEARTBEAT_CHECK,
@@ -41,6 +42,7 @@ from database import (
 from i18n.messages import get_message
 from services.alert_service import get_guardian_settings, should_send, should_push
 from services.heartbeat_service import _save_notification_event, _get_active_guardians, _get_invite_code, _push_to_guardians
+from services import db_outage
 from services.schedule_claim import (
     OFFSET_EARLY_NET,
     OFFSET_IOS_TRIGGER,
@@ -92,15 +94,24 @@ def _singleton(lock_key: int):
     죽어도 다음 fire 때 다른 인스턴스가 락을 잡아 자가 치유된다 (SPOF 없음).
     잡 본문은 DB 트랜잭션으로 감싸지 않고 기존처럼 짧은 statement를 유지한다
     — push 네트워크 호출 동안 tx/락을 길게 들고 있지 않기 위함.
+
+    락 쿼리는 매분 도는 DB 상태 점검을 겸한다: 락 단계가 `DbUnreachableError`로 끝나면 잡 오류로
+    올리지 않고 `db_outage.mark_down`으로 넘기고(장애 알림은 시작 1건만), 정상 왕복하면
+    `mark_up`(장애 중이었으면 복구 1건). 잡 본문의 오류는 그대로 EVENT_JOB_ERROR로 알린다.
     """
     def deco(fn):
         @functools.wraps(fn)
         async def wrapper():
-            async with try_advisory_lock(lock_key) as acquired:
-                if not acquired:
-                    logger.debug("[%s] 다른 인스턴스가 실행 중 — 스킵", fn.__name__)
-                    return
-                await fn()
+            try:
+                async with try_advisory_lock(lock_key) as acquired:
+                    db_outage.mark_up()
+                    if not acquired:
+                        logger.debug("[%s] 다른 인스턴스가 실행 중 — 스킵", fn.__name__)
+                        return
+                    await fn()
+            except DbUnreachableError as e:
+                logger.warning("[%s] DB 응답 없음 — 이번 tick 건너뜀: %s", fn.__name__, e)
+                db_outage.mark_down(fn.__name__, e)
         return wrapper
     return deco
 
@@ -474,7 +485,12 @@ def _on_job_skipped(event) -> None:
     · EVENT_JOB_MISSED: 이벤트 루프가 misfire_grace_time(30초)보다 오래 막혀 tick이 버려졌다.
     세 잡은 창 방식이라 건너뛴 tick이 영구 누락으로 이어지지는 않지만, 규모가 한계에 닿고 있다는
     경보이므로 반드시 사람이 알아야 한다. 같은 잡·같은 종류는 5분에 1회만 통보된다(notify 스로틀).
+    DB 장애 중(db_outage.is_down())에는 생략한다 — 원인은 "DB 응답 없음" 한 건으로 이미 알렸다.
     """
+    if db_outage.is_down():
+        # 원인이 DB 장애임을 이미 알렸다(db_outage). 같은 사건을 잡마다 다시 알리지 않는다.
+        logger.warning("tick 건너뜀(%s) — DB 장애 중이라 통보 생략", event.job_id)
+        return
     if event.code == EVENT_JOB_MAX_INSTANCES:
         kind, detail = "겹침", "이전 실행이 아직 끝나지 않아 tick을 건너뜀(잡이 1분보다 오래 걸림)"
     else:

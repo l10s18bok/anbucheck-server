@@ -185,3 +185,14 @@ async def notify_error(
         tb_text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
     payload = _build_payload(context, type_name, message, tb_text)
     await asyncio.to_thread(_post, payload)
+
+
+def notify_recovery_sync(context: str, detail: str) -> None:
+    """복구 알림(🟢) — 장애 알림과 짝을 이루는 한 건. throttle 없이 보낸다(호출부가 상태 전환 1회만 부른다).
+
+    블로킹 urllib이므로 이벤트 루프 스레드에서 직접 부르지 말 것(services/db_outage.py는 스레드로 보낸다).
+    """
+    if not _webhook_url():
+        return
+    env = os.getenv("ENV", "dev")
+    _post({"content": f"🟢 **[안부 서버 복구]** `{env}`\n**위치:** {context}\n{detail}"})
