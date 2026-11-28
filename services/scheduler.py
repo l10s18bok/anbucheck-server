@@ -764,10 +764,24 @@ async def job_android_v2_trigger() -> None:
     if not targets:
         return
 
-    # 기기 로컬 날짜(슬롯 발화 시각 기준). 시간대가 이상하면 날짜 없이 보낸다 — 앱은 없으면 진행한다.
+    # 기기 로컬 날짜(슬롯 발화 시각 기준) — 앱이 자정 넘긴 어제 트리거를 걸러낸다.
+    # ⚠️ 시간대는 **별도 조회**로 가져온다. claim_due_devices의 SQL은 iOS 트리거·+60분·+2h 미수신 체크가
+    # 함께 쓰므로, 그 SQL을 바꾸지 않아 기존 잡의 동작이 운영과 바이트 단위로 같게 유지된다.
+    # 조회에 실패하거나 시간대가 이상하면 날짜 없이 보낸다(앱은 fire_date가 없으면 진행한다).
+    tz_by_pk: dict = {}
+    try:
+        async with get_sched_pool().acquire() as db:
+            rows = await db.fetch(
+                "SELECT id, timezone FROM devices WHERE id = ANY($1::int[])",
+                [r["dev_pk"] for r in targets],
+            )
+        tz_by_pk = {row["id"]: row["timezone"] for row in rows}
+    except Exception as e:  # noqa: BLE001
+        logger.error("[Android v2 트리거] 시간대 조회 실패 — fire_date 없이 발송: %s", e)
+
     def _local_date(r) -> str | None:
         try:
-            return r["fire_utc"].astimezone(ZoneInfo(r["tz"])).strftime("%Y-%m-%d")
+            return r["fire_utc"].astimezone(ZoneInfo(tz_by_pk.get(r["dev_pk"]) or "Asia/Seoul")).strftime("%Y-%m-%d")
         except Exception:  # noqa: BLE001
             return None
 

@@ -101,7 +101,7 @@ async def claim_due_devices(
     전부 선점하면 처리 도중 프로세스가 죽을 때 선점만 되고 처리되지 않은 대상이 커진다.
 
     반환 컬럼: dev_pk, user_id, device_id, platform, fcm_token, locale, battery_level,
-              suspicious_count, heartbeat_hour, heartbeat_minute, last_seen, fire_utc, local_midnight, tz
+              suspicious_count, heartbeat_hour, heartbeat_minute, last_seen, fire_utc, local_midnight
     """
     if slot_column not in SLOT_COLUMNS:
         raise ValueError(f"알 수 없는 슬롯 컬럼: {slot_column}")
@@ -126,7 +126,7 @@ async def claim_due_devices(
         WITH due AS (
             SELECT d.id AS dev_pk, d.user_id, d.device_id, d.platform, d.fcm_token, d.locale,
                    d.battery_level, d.suspicious_count, d.heartbeat_hour, d.heartbeat_minute,
-                   d.last_seen, s.fire_utc, s.local_midnight, zz.tz
+                   d.last_seen, s.fire_utc, s.local_midnight
               FROM users u
               JOIN devices d ON d.user_id = u.id
               LEFT JOIN pg_timezone_names z ON z.name = d.timezone
@@ -152,7 +152,7 @@ async def claim_due_devices(
            AND d.last_seen < due.local_midnight
         RETURNING due.dev_pk, due.user_id, due.device_id, due.platform, due.fcm_token, due.locale,
                   due.battery_level, due.suspicious_count, due.heartbeat_hour, due.heartbeat_minute,
-                  due.last_seen, due.fire_utc, due.local_midnight, due.tz
+                  due.last_seen, due.fire_utc, due.local_midnight
     """
     args: list = [now, offset_minutes, window_minutes, limit]
     if platform is not None:
