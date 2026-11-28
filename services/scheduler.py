@@ -722,11 +722,14 @@ async def job_early_safety_net() -> None:
 # 2-d. Android 예약시각 정각 FCM v2 트리거 (매 1분)
 # ─────────────────────────────────────────────────────────────
 
-# ⚠️ 킬 스위치 — 기본 꺼짐. 켜도 **시험 모드 기기(`android_v2_test`)에만** 보낸다(시험 단계).
+# ⚠️ 킬 스위치 — **기본 켜짐**(2026-11-28 실기기 S3 시작, 사용자 요청). 끄려면 Railway 변수
+# `ENABLE_ANDROID_V2_TRIGGER=false` 또는 이 기본값을 되돌린다. 켜져 있어도 **시험 모드 기기
+# (`android_v2_test`)에만** 보낸다(시험 단계). Railway 변수 대신 코드 기본값을 바꾼 이유: 변수 변경은
+# 재배포를 일으키는데 Aside로 배포·재시작을 하지 않는 것이 이 저장소 규칙이다(.ref/ASIDE-OPS.md §1).
 # 프로덕션 확대 때는 대상 조건을 `supports_push_heartbeat`로 바꾼다(체크리스트 Phase C) —
 # 그 플래그 없이 구버전 앱에 보내면 원본 알림이 그대로 떠 **정상인 날에도 매일 정각에
 # "아직 전하지 못했습니다"**가 된다.
-ENABLE_ANDROID_V2_TRIGGER = os.getenv("ENABLE_ANDROID_V2_TRIGGER", "false").lower() == "true"
+ENABLE_ANDROID_V2_TRIGGER = os.getenv("ENABLE_ANDROID_V2_TRIGGER", "true").lower() == "true"
 ANDROID_V2_TRIGGER_WINDOW_MIN = 30
 
 
