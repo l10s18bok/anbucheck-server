@@ -38,15 +38,18 @@ from database import (
     LOCK_CLEANUP_LOGS,
     LOCK_IOS_HB_TRIGGER,
     LOCK_EARLY_SAFETY_NET,
+    LOCK_ANDROID_V2_TRIGGER,
 )
 from i18n.messages import get_message
 from services.alert_service import get_guardian_settings, should_send, should_push
 from services.heartbeat_service import _save_notification_event, _get_active_guardians, _get_invite_code, _push_to_guardians
 from services import db_outage
 from services.schedule_claim import (
+    OFFSET_ANDROID_V2_TRIGGER,
     OFFSET_EARLY_NET,
     OFFSET_IOS_TRIGGER,
     OFFSET_MISSED_CHECK,
+    SLOT_ANDROID_V2_TRIGGER,
     SLOT_EARLY_NET,
     SLOT_IOS_TRIGGER,
     SLOT_MISSED_CHECK,
@@ -698,6 +701,9 @@ async def job_early_safety_net() -> None:
             limit=PUSH_JOB_BATCH,
             platform="android",
             need_fcm_token=True,
+            # FCM v2 실기기 시험 모드(T3) — 이 푸시의 20초 임시 허용이 막힌 작업을 풀어 v2 실패일에도
+            # 안부가 나가 시험 결과가 흐려진다. 시험 기기는 정각 v2 + +2h만 받는다. 시험 종료 시 제거.
+            exclude_android_v2_test=True,
         )
     if not targets:
         return
@@ -709,6 +715,71 @@ async def job_early_safety_net() -> None:
     logger.info(
         "[조기 미전송 알림] 발송 — 대상 %d건 / 성공 %d건 / %dms",
         len(targets), ok, elapsed_ms,
+    )
+
+
+# ─────────────────────────────────────────────────────────────
+# 2-d. Android 예약시각 정각 FCM v2 트리거 (매 1분)
+# ─────────────────────────────────────────────────────────────
+
+# ⚠️ 킬 스위치 — 기본 꺼짐. 켜도 **시험 모드 기기(`android_v2_test`)에만** 보낸다(시험 단계).
+# 프로덕션 확대 때는 대상 조건을 `supports_push_heartbeat`로 바꾼다(체크리스트 Phase C) —
+# 그 플래그 없이 구버전 앱에 보내면 원본 알림이 그대로 떠 **정상인 날에도 매일 정각에
+# "아직 전하지 못했습니다"**가 된다.
+ENABLE_ANDROID_V2_TRIGGER = os.getenv("ENABLE_ANDROID_V2_TRIGGER", "false").lower() == "true"
+ANDROID_V2_TRIGGER_WINDOW_MIN = 30
+
+
+async def job_android_v2_trigger() -> None:
+    """Android 대상자 기기로 **예약시각 정각**에 FCM v2(AndroidConfigV2 RemoteNotification) 트리거.
+
+    앱(Kotlin `AnbuMessagingService`)이 GMS 콜백에서 20초 안에 안부를 직접 보낸다 — iOS 트리거
+    (`job_ios_heartbeat_trigger`)와 같은 구조. 앱 자체 예약(알람·WorkManager)은 백그라운드 차단
+    (`RUN_ANY_IN_BACKGROUND: ignore`)에 함께 막히지만, 이 푸시는 Google Play 서비스가 앱을 깨운다
+    (에뮬레이터에서 차단·딥 Doze·강제 중지 상태 모두 전송 확인, 2026-11-28).
+
+    - 창 + 슬롯 선점은 iOS 잡과 같다 — tick을 놓쳐도 +30분 안에 보내고, FCM이 **수락하지 않은**
+      건만 다음 tick에 다시 시도한다(수락된 푸시는 같은 슬롯에서 다시 보내지 않는다).
+    - `fire_date`는 기기 로컬 날짜 — 앱이 자정 넘긴 어제 트리거를 걸러낸다.
+    - 앱 저장소 `.ref/Android-FCM-v2-정시트리거-체크리스트.md`.
+    """
+    if not ENABLE_ANDROID_V2_TRIGGER:
+        return
+    from services.push_service import push_android_v2_trigger
+
+    started = asyncio.get_running_loop().time()
+    now = datetime.now(timezone.utc)
+    async with get_sched_pool().acquire() as db:
+        targets = await claim_due_devices(
+            db,
+            slot_column=SLOT_ANDROID_V2_TRIGGER,
+            offset_minutes=OFFSET_ANDROID_V2_TRIGGER,
+            window_minutes=ANDROID_V2_TRIGGER_WINDOW_MIN,
+            now=now,
+            limit=PUSH_JOB_BATCH,
+            platform="android",
+            need_fcm_token=True,
+            only_android_v2_test=True,  # 시험 단계 — 프로덕션 확대 시 need_push_heartbeat=True로
+        )
+    if not targets:
+        return
+
+    # 기기 로컬 날짜(슬롯 발화 시각 기준). 시간대가 이상하면 날짜 없이 보낸다 — 앱은 없으면 진행한다.
+    def _local_date(r) -> str | None:
+        try:
+            return r["fire_utc"].astimezone(ZoneInfo(r["tz"])).strftime("%Y-%m-%d")
+        except Exception:  # noqa: BLE001
+            return None
+
+    fire_date_by_token = {r["fcm_token"]: _local_date(r) for r in targets}
+
+    async def _push(token: str, locale: str) -> bool:
+        return await push_android_v2_trigger(token, locale, fire_date=fire_date_by_token.get(token))
+
+    ok = await _send_claimed_pushes(targets, slot_column=SLOT_ANDROID_V2_TRIGGER, push_fn=_push)
+    elapsed_ms = int((asyncio.get_running_loop().time() - started) * 1000)
+    logger.info(
+        "[Android v2 트리거] 발송 — 대상 %d건 / 성공 %d건 / %dms", len(targets), ok, elapsed_ms,
     )
 
 
@@ -729,6 +800,11 @@ def setup_scheduler() -> AsyncIOScheduler:
     # job_heartbeat_check(+2h)만 남아 정확히 이전 동작으로 돌아간다.
     scheduler.add_job(_singleton(LOCK_EARLY_SAFETY_NET)(job_early_safety_net), CronTrigger(second=0), id="early_safety_net", replace_existing=True)
     logger.info("스케줄러 등록: Android 조기 미전송 알림 — 매 분 정각 실행(예약시각 +60m 미전송 대상)")
+    scheduler.add_job(_singleton(LOCK_ANDROID_V2_TRIGGER)(job_android_v2_trigger), CronTrigger(second=0), id="android_v2_trigger", replace_existing=True)
+    logger.info(
+        "스케줄러 등록: Android FCM v2 정각 트리거 — 매 분 정각 실행(%s, 시험 모드 기기만)",
+        "켜짐" if ENABLE_ANDROID_V2_TRIGGER else "꺼짐",
+    )
     scheduler.add_job(_singleton(LOCK_CLEANUP_NOTI)(job_cleanup_notifications), CronTrigger(hour=0, minute=0, timezone="Asia/Seoul"), id="cleanup_noti", replace_existing=True)
     logger.info("스케줄러 등록: 알림 자정 정리 — 매일 00:00 KST")
     scheduler.add_job(_singleton(LOCK_SUB_EXPIRE)(job_subscription_expire_check), CronTrigger(hour=0, minute=0, timezone="Asia/Seoul"), id="sub_expire", replace_existing=True)

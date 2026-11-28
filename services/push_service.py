@@ -368,6 +368,87 @@ async def push_heartbeat_trigger(fcm_token: str, locale: str = "ko_KR", collapse
 
 
 
+def _send_android_v2_blocking(message: dict) -> tuple[int, str]:
+    """HTTP v1 REST로 `android_v2` 메시지 1건 발송(블로킹 — 스레드에서 돈다).
+
+    ⚠️ firebase-admin(6.6)은 `android_v2`를 모른다(Python SDK PR #968 미병합, 2026-11-28).
+    이미 초기화된 앱의 서비스 계정 자격 증명으로 OAuth 토큰을 받아 REST를 직접 부른다.
+    """
+    import requests
+
+    cred = _firebase_app.credential
+    token = cred.get_access_token().access_token
+    resp = requests.post(
+        f"https://fcm.googleapis.com/v1/projects/{_firebase_app.project_id}/messages:send",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        json={"message": message},
+        timeout=_FCM_HTTP_TIMEOUT,
+    )
+    return resp.status_code, resp.text[:500]
+
+
+async def push_android_v2_trigger(
+    fcm_token: str,
+    locale: str = "ko_KR",
+    fire_date: str | None = None,
+    ttl_seconds: int = 7200,
+) -> bool:
+    """Android 대상자 기기로 보내는 **예약시각 정각 v2 트리거**(FCM AndroidConfigV2).
+
+    `remote_notification.mutable_content=true`라 GMS가 앱의 `onNotificationReceived()`를
+    부르고, 앱(Kotlin `AnbuMessagingService`)이 **Flutter 엔진 없이** 20초 안에 안부를 보낸 뒤
+    알림을 조용한 "전달 완료"로 바꾼다 — iOS Notification Service Extension과 같은 구조.
+    앱이 응답하지 못하면 여기 넣은 원본(기존 미전송 안내 문구)을 GMS가 대신 띄운다.
+
+    - `fire_date`(기기 로컬 날짜): 자정을 넘겨 배달된 어제 트리거로 오늘 슬롯을 소비하지 않게
+      앱이 대조한다(iOS 자정 가드와 같은 이유).
+    - 원본 알림 태그 `anbu_safety_net` — +60분·+2h 미전송 알림과 같은 태그라 쌓이지 않는다.
+    - `ttl`: 열린 결정(체크리스트 O1). 2시간이면 +2h 판정 뒤에는 기존 안전망이 맡는다.
+    - ⚠️ 구버전 앱(v2 콜백 없음)에는 GMS가 v1 `onMessageReceived`로 바꿔 전달하고 **원본이 그대로
+      뜬다** — 정상인 날에도 매일 "아직 전하지 못했습니다"가 된다. 호출부가 반드시
+      `supports_push_heartbeat`(또는 시험 모드)로 대상을 제한할 것.
+    - 앱 저장소 `.ref/Android-FCM-v2-정시트리거-체크리스트.md`.
+    """
+    if _get_messaging() is None:
+        return False
+    data = {"type": "heartbeat_push_v2", "sent_at": str(int(time.time()))}
+    if fire_date:
+        data["fire_date"] = fire_date
+    message = {
+        "token": fcm_token,
+        "data": data,
+        "android_v2": {
+            "ttl": f"{int(ttl_seconds)}s",
+            "remote_notification": {
+                "mutable_content": True,
+                "notification": {
+                    "title": get_message(locale, "push_subject_safety_net_title"),
+                    "body": get_message(locale, "push_subject_safety_net_body"),
+                    "tag": "anbu_safety_net",
+                    "channel_id": "anbu_alerts",
+                    "sound": "default",
+                },
+            },
+        },
+    }
+    prefix = f"[FCM v2] heartbeat_push_v2 ({fcm_token[:10]})"
+    try:
+        status, text = await asyncio.get_running_loop().run_in_executor(
+            _FCM_EXECUTOR, _send_android_v2_blocking, message
+        )
+    except Exception as e:
+        logger.error(f"{prefix} 발송 실패: {e}")
+        return False
+    if 200 <= status < 300:
+        logger.info(f"{prefix} 발송 완료")
+        return True
+    logger.error(f"{prefix} 발송 실패 status={status} body={text}")
+    # 영구적으로 죽은 토큰(UNREGISTERED·NOT_FOUND)만 정리한다 — 400(형식 오류)은 우리 쪽 문제다.
+    if status == 404 or "UNREGISTERED" in text:
+        await _invalidate_fcm_token(fcm_token)
+    return False
+
+
 async def push_battery_low(fcm_token: str, subject_user_id: int, sound: Optional[str] = "default", invite_code: str | None = None, locale: str = "ko_KR", alias: str | None = None) -> bool:
     return await send_push(
         fcm_token,

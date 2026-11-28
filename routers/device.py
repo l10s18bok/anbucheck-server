@@ -25,7 +25,7 @@ async def get_my_device(
     db: asyncpg.Connection = Depends(get_db),
 ):
     row = await db.fetchrow(
-        "SELECT device_id, heartbeat_hour, heartbeat_minute, last_seen FROM devices WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 1",
+        "SELECT device_id, heartbeat_hour, heartbeat_minute, last_seen, android_v2_test FROM devices WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 1",
         user["user_id"],
     )
     if row is None:
@@ -84,6 +84,7 @@ async def get_my_device(
         guardian_count=guardian_count,
         is_also_subject=is_also_subject,
         invite_code=invite_code,
+        android_v2_test=bool(row["android_v2_test"]),
     )
 
 

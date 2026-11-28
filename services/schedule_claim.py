@@ -50,12 +50,15 @@ import asyncpg
 SLOT_IOS_TRIGGER = "ios_trigger_slot"
 SLOT_EARLY_NET = "early_net_slot"
 SLOT_MISSED_CHECK = "missed_check_slot"
-SLOT_COLUMNS = (SLOT_IOS_TRIGGER, SLOT_EARLY_NET, SLOT_MISSED_CHECK)
+# Android FCM v2 정각 트리거(앱 저장소 .ref/Android-FCM-v2-정시트리거-체크리스트.md)
+SLOT_ANDROID_V2_TRIGGER = "android_v2_trigger_slot"
+SLOT_COLUMNS = (SLOT_IOS_TRIGGER, SLOT_EARLY_NET, SLOT_MISSED_CHECK, SLOT_ANDROID_V2_TRIGGER)
 
 # 잡별 발화 오프셋(예약시각 기준 분)
 OFFSET_IOS_TRIGGER = 0
 OFFSET_EARLY_NET = 60
 OFFSET_MISSED_CHECK = 120
+OFFSET_ANDROID_V2_TRIGGER = 0
 
 
 def fire_time_sql(now_param: str, offset_expr: str, device_alias: str = "d", tz_expr: str = "zz.tz") -> str:
@@ -88,6 +91,8 @@ async def claim_due_devices(
     platform: str | None = None,
     need_fcm_token: bool = False,
     need_push_heartbeat: bool = False,
+    only_android_v2_test: bool = False,
+    exclude_android_v2_test: bool = False,
 ) -> list[asyncpg.Record]:
     """발화 시각이 지났고(창 안이며) 오늘 안부가 없고 아직 선점되지 않은 기기를 **선점해** 돌려준다.
 
@@ -96,7 +101,7 @@ async def claim_due_devices(
     전부 선점하면 처리 도중 프로세스가 죽을 때 선점만 되고 처리되지 않은 대상이 커진다.
 
     반환 컬럼: dev_pk, user_id, device_id, platform, fcm_token, locale, battery_level,
-              suspicious_count, heartbeat_hour, heartbeat_minute, last_seen, fire_utc, local_midnight
+              suspicious_count, heartbeat_hour, heartbeat_minute, last_seen, fire_utc, local_midnight, tz
     """
     if slot_column not in SLOT_COLUMNS:
         raise ValueError(f"알 수 없는 슬롯 컬럼: {slot_column}")
@@ -110,13 +115,18 @@ async def claim_due_devices(
         extra.append("AND d.fcm_token IS NOT NULL AND d.fcm_token != ''")
     if need_push_heartbeat:
         extra.append("AND d.supports_push_heartbeat = true")
+    # Android FCM v2 실기기 시험 모드(시험 전용): 정각 v2 잡은 시험 기기만, +60분 잡은 시험 기기 제외
+    if only_android_v2_test:
+        extra.append("AND d.android_v2_test = true")
+    if exclude_android_v2_test:
+        extra.append("AND d.android_v2_test = false")
     extra_sql = "\n                    ".join(extra)
 
     sql = f"""
         WITH due AS (
             SELECT d.id AS dev_pk, d.user_id, d.device_id, d.platform, d.fcm_token, d.locale,
                    d.battery_level, d.suspicious_count, d.heartbeat_hour, d.heartbeat_minute,
-                   d.last_seen, s.fire_utc, s.local_midnight
+                   d.last_seen, s.fire_utc, s.local_midnight, zz.tz
               FROM users u
               JOIN devices d ON d.user_id = u.id
               LEFT JOIN pg_timezone_names z ON z.name = d.timezone
@@ -142,7 +152,7 @@ async def claim_due_devices(
            AND d.last_seen < due.local_midnight
         RETURNING due.dev_pk, due.user_id, due.device_id, due.platform, due.fcm_token, due.locale,
                   due.battery_level, due.suspicious_count, due.heartbeat_hour, due.heartbeat_minute,
-                  due.last_seen, due.fire_utc, due.local_midnight
+                  due.last_seen, due.fire_utc, due.local_midnight, due.tz
     """
     args: list = [now, offset_minutes, window_minutes, limit]
     if platform is not None:
