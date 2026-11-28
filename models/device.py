@@ -49,3 +49,5 @@ class DeviceInfoOut(BaseModel):
     guardian_count: int = 0
     is_also_subject: bool = False
     invite_code: str | None = None
+    # Android FCM v2 실기기 시험 모드(시험 전용) — 앱이 알람 끔·one-off +5분을 적용한다.
+    android_v2_test: bool = False

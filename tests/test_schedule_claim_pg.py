@@ -144,6 +144,23 @@ def test_platform_token_invite_and_push_capability_filters():
     run(body)
 
 
+def test_android_v2_test_mode_filters_and_tz_column():
+    """FCM v2 시험 모드 — 정각 v2 잡은 시험 기기만, +60분 잡은 시험 기기 제외."""
+    async def body(database):
+        async with database.get_pool().acquire() as db:
+            _, t2 = await add_device(db, platform="android")
+            _, n2 = await add_device(db, platform="android")
+            await db.execute("UPDATE devices SET android_v2_test = true WHERE id = $1", t2)
+            got = await claim(db, slot="android_v2_trigger_slot", platform="android",
+                              need_fcm_token=True, only_android_v2_test=True)
+            assert [r["dev_pk"] for r in got] == [t2]
+            excl = await claim(db, slot="early_net_slot", offset=60, now=NOW + timedelta(minutes=60),
+                               platform="android", need_fcm_token=True, exclude_android_v2_test=True)
+            assert t2 not in [r["dev_pk"] for r in excl]
+            assert n2 in [r["dev_pk"] for r in excl]
+    run(body)
+
+
 # ─────────────────────────── 시간대·DST·자정 ───────────────────────────
 
 def test_timezones_each_use_their_own_local_schedule():

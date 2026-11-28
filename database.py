@@ -48,6 +48,7 @@ LOCK_CLEANUP_SUBJECTS = 4    # 미연결 대상자 정리
 LOCK_CLEANUP_LOGS = 5        # heartbeat_logs 30일 초과 삭제
 LOCK_IOS_HB_TRIGGER = 6      # iOS 예약시각 heartbeat 트리거 푸시
 LOCK_EARLY_SAFETY_NET = 7    # Android 예약시각 +60m 조기 미전송 알림
+LOCK_ANDROID_V2_TRIGGER = 8  # Android 예약시각 정각 FCM v2 트리거
 
 # 스케줄러 락 단계(커넥션 획득 + pg_try_advisory_lock)의 시간 상한(초).
 # 락 쿼리는 가장 가벼운 쿼리라 정상이면 수 ms다. 이 상한을 넘으면 DB(또는 그 사이 내부망)가
@@ -248,6 +249,41 @@ async def _migrate_slot_columns(conn: asyncpg.Connection) -> None:
     logger.info("[migration] devices 슬롯 선점 컬럼 3개 추가 + 오늘 지난 슬롯 백필 완료")
 
 
+async def _migrate_android_v2_slot(conn: asyncpg.Connection) -> None:
+    """Android FCM v2 정각 트리거의 슬롯 선점 컬럼 + **최초 1회** 오늘 지난 슬롯 백필.
+
+    `_migrate_slot_columns`와 같은 이유다 — 표시가 NULL인 채 새 잡이 뜨면, 오늘 예약시각이 이미
+    지났고(창 +30분 안) 아직 안부가 없는 기기가 배포 직후 트리거를 받는다. 시험 기간에는 대상이
+    `android_v2_test` 기기뿐이라 영향이 작지만, 프로덕션 확대 때 같은 코드가 돌므로 처음부터 넣는다.
+    """
+    exists = await conn.fetchval(
+        """SELECT 1 FROM information_schema.columns
+            WHERE table_name = 'devices' AND column_name = 'android_v2_trigger_slot'"""
+    )
+    if exists:
+        return
+
+    from services.schedule_claim import OFFSET_ANDROID_V2_TRIGGER, fire_time_sql
+
+    async with conn.transaction():
+        await conn.execute(
+            "ALTER TABLE devices ADD COLUMN IF NOT EXISTS android_v2_trigger_slot TIMESTAMPTZ"
+        )
+        await conn.execute(
+            f"""UPDATE devices d SET
+                    android_v2_trigger_slot = CASE WHEN s.f0 <= now() THEN s.f0 END
+                  FROM (
+                    SELECT d2.id,
+                           {fire_time_sql("now()", str(OFFSET_ANDROID_V2_TRIGGER), "d2")} AS f0
+                      FROM devices d2
+                      LEFT JOIN pg_timezone_names z ON z.name = d2.timezone
+                      CROSS JOIN LATERAL (SELECT COALESCE(z.name, 'Asia/Seoul') AS tz) zz
+                  ) s
+                 WHERE d.id = s.id"""
+        )
+    logger.info("[migration] devices.android_v2_trigger_slot 추가 + 오늘 지난 슬롯 백필 완료")
+
+
 async def _create_tables(conn: asyncpg.Connection) -> None:
     await conn.execute("""
 CREATE TABLE IF NOT EXISTS users (
@@ -301,12 +337,21 @@ CREATE TABLE IF NOT EXISTS devices (
         "ALTER TABLE devices ADD COLUMN IF NOT EXISTS "
         "supports_push_heartbeat BOOLEAN NOT NULL DEFAULT false"
     )
+    # Android FCM v2 정각 트리거 **실기기 시험 모드** — 관리자가 기기별로 켠다
+    # (POST /api/v1/admin/android-v2-test-mode). /devices/me로 앱에 전달되어 그 기기만
+    # 알람(0차)을 끄고 WorkManager one-off을 +5분 민다 → 어느 트리거가 보냈는지 갈린다.
+    # 시험 전용 — 앱 저장소 .ref/Android-FCM-v2-정시트리거-체크리스트.md T5. 프로덕션 반영 시 제거.
+    await conn.execute(
+        "ALTER TABLE devices ADD COLUMN IF NOT EXISTS "
+        "android_v2_test BOOLEAN NOT NULL DEFAULT false"
+    )
 
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_user ON devices (user_id)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_last_seen ON devices (last_seen)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_platform ON devices (platform)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_heartbeat_time ON devices (heartbeat_hour, heartbeat_minute)")
     await _migrate_slot_columns(conn)
+    await _migrate_android_v2_slot(conn)
 
     await conn.execute("""
 CREATE TABLE IF NOT EXISTS guardians (

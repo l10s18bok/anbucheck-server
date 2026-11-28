@@ -50,12 +50,15 @@ import asyncpg
 SLOT_IOS_TRIGGER = "ios_trigger_slot"
 SLOT_EARLY_NET = "early_net_slot"
 SLOT_MISSED_CHECK = "missed_check_slot"
-SLOT_COLUMNS = (SLOT_IOS_TRIGGER, SLOT_EARLY_NET, SLOT_MISSED_CHECK)
+# Android FCM v2 정각 트리거(앱 저장소 .ref/Android-FCM-v2-정시트리거-체크리스트.md)
+SLOT_ANDROID_V2_TRIGGER = "android_v2_trigger_slot"
+SLOT_COLUMNS = (SLOT_IOS_TRIGGER, SLOT_EARLY_NET, SLOT_MISSED_CHECK, SLOT_ANDROID_V2_TRIGGER)
 
 # 잡별 발화 오프셋(예약시각 기준 분)
 OFFSET_IOS_TRIGGER = 0
 OFFSET_EARLY_NET = 60
 OFFSET_MISSED_CHECK = 120
+OFFSET_ANDROID_V2_TRIGGER = 0
 
 
 def fire_time_sql(now_param: str, offset_expr: str, device_alias: str = "d", tz_expr: str = "zz.tz") -> str:
@@ -88,6 +91,8 @@ async def claim_due_devices(
     platform: str | None = None,
     need_fcm_token: bool = False,
     need_push_heartbeat: bool = False,
+    only_android_v2_test: bool = False,
+    exclude_android_v2_test: bool = False,
 ) -> list[asyncpg.Record]:
     """발화 시각이 지났고(창 안이며) 오늘 안부가 없고 아직 선점되지 않은 기기를 **선점해** 돌려준다.
 
@@ -110,6 +115,11 @@ async def claim_due_devices(
         extra.append("AND d.fcm_token IS NOT NULL AND d.fcm_token != ''")
     if need_push_heartbeat:
         extra.append("AND d.supports_push_heartbeat = true")
+    # Android FCM v2 실기기 시험 모드(시험 전용): 정각 v2 잡은 시험 기기만, +60분 잡은 시험 기기 제외
+    if only_android_v2_test:
+        extra.append("AND d.android_v2_test = true")
+    if exclude_android_v2_test:
+        extra.append("AND d.android_v2_test = false")
     extra_sql = "\n                    ".join(extra)
 
     sql = f"""
