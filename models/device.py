@@ -1,3 +1,5 @@
+from datetime import date
+
 from pydantic import BaseModel, Field
 
 from config import HEARTBEAT_HOUR_MIN, HEARTBEAT_HOUR_MAX
@@ -37,6 +39,24 @@ class StepsSnapshotIn(BaseModel):
     """
     steps_delta: int = Field(..., ge=0, le=200000)
     days: int = Field(default=30, ge=7, le=30)
+
+
+class StepsBackfillDayIn(BaseModel):
+    date: date
+    steps: int = Field(..., ge=0, le=200000)
+
+
+class StepsBackfillIn(BaseModel):
+    """지난 걸음수 채우기 — 앱이 기기에 남은 최근 일별 걸음수를 보낸다(services.step_backfill).
+
+    기기에 기록이 없는 날(폰 꺼짐 등)은 앱이 빼고 보낸다. 받을 날짜 범위·빈 날 판정은 서버가 한다.
+    """
+    days: list[StepsBackfillDayIn] = Field(..., max_length=10)
+
+
+class StepsBackfillOut(BaseModel):
+    filled: list[str]   # 이번에 채운 날짜(ISO)
+    skipped: list[str]  # 이미 값이 있음·범위 밖·충돌로 건너뛴 날짜(ISO)
 
 
 class DeviceInfoOut(BaseModel):

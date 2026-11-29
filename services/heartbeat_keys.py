@@ -21,7 +21,9 @@ from datetime import date, datetime, tzinfo
 
 _RECOVERY_PREFIX = "recovery_"
 
-# 걸음수 스냅샷 키 접두사. POST /api/v1/devices/me/steps 가 남기는 행에만 붙는다.
+# 걸음수 기록(차트 전용) 키 접두사. 지금은 POST /api/v1/devices/me/steps-backfill(지난 걸음수
+# 채우기, services.step_backfill)만 쓴다. [내 걸음수](/me/steps)는 2026-10-17부터 저장하지 않으며,
+# 그 전에 적재된 행이 남아 있을 수 있다. 어느 쪽이든 안부 판정에서 제외된다(is_steps_snapshot).
 # ⚠️ 접두사를 벗기지 않으면 `raw[:10]`이 "steps_2026"이 되어 ValueError → None으로
 #    떨어지고, log_local_date가 server_ts로 폴백해 자정 근처에서 날짜가 어긋난다.
 _STEPS_PREFIX = "steps_"

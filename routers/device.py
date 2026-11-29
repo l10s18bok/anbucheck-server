@@ -9,8 +9,10 @@ from middleware import rate_limit
 from middleware.auth import get_current_user, require_subject_feature
 from models.device import (
     FcmTokenIn, HeartbeatScheduleIn, HeartbeatScheduleOut, DeviceInfoOut, StepsSnapshotIn,
+    StepsBackfillIn, StepsBackfillOut,
 )
 from models.guardian import StepHistoryOut
+from services.step_backfill import backfill_steps
 from services.subject_service import record_steps_snapshot
 from services.timezone_sync import validated_new_timezone
 
@@ -204,3 +206,22 @@ async def sync_my_steps(
         db, user_id=user["user_id"], steps_delta=body.steps_delta, days=body.days,
     )
     return StepHistoryOut(step_history=history)
+
+
+@router.post("/me/steps-backfill", response_model=StepsBackfillOut)
+async def backfill_my_steps(
+    body: StepsBackfillIn,
+    user: dict = Depends(require_subject_feature),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    """지난 걸음수 채우기 — 안부를 보내지 못한 날의 걸음수를 기기 기록으로 채운다.
+
+    앱이 포그라운드에서 하루 한 번 최근 일별 걸음수를 보내면 서버가 **값이 없는 지난 날만**
+    `steps_<날짜>` 차트 전용 기록으로 채운다. 안부 보고가 아니다 — last_seen·경고·보호자 Push를
+    건드리지 않고, 오늘은 받지 않는다. 근거와 불변 규칙은 services.step_backfill 참조.
+    """
+    await rate_limit.enforce(db, f"steps_backfill:{user['user_id']}", STEPS_RATE_LIMIT)
+    result = await backfill_steps(
+        db, user_id=user["user_id"], days=[(d.date, d.steps) for d in body.days],
+    )
+    return StepsBackfillOut(**result)
