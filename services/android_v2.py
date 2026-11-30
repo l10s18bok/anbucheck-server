@@ -82,6 +82,21 @@ async def is_active_for(db: asyncpg.Connection, user_id: int, device_id: str) ->
     ))
 
 
+async def mark_capable(db: asyncpg.Connection, user_id: int, device_id: str) -> None:
+    """안부의 `v2_capable=true` → `supports_push_heartbeat`를 켠다(Android만, 이미 켜져 있으면 쓰기 없음).
+
+    이 플래그를 켜는 경로가 `PUT /devices/fcm-token`(앱 포그라운드)뿐이면, 업데이트 후 앱을 열지 않는
+    대상자 — 이 기능이 가장 필요한 사람 — 가 v2 대상에 들어오지 못한다. 안부는 앱을 열지 않아도 매일 온다.
+    """
+    status = await db.execute(
+        "UPDATE devices SET supports_push_heartbeat = true "
+        "WHERE user_id = $1 AND device_id = $2 AND platform = 'android' AND supports_push_heartbeat = false",
+        user_id, device_id,
+    )
+    if status.endswith(" 1"):
+        logger.info(f"[Android v2] 안부로 v2 지원 확인 — supports_push_heartbeat 켬 device={device_id[:8]}")
+
+
 async def record_v2_outcome(
     db: asyncpg.Connection,
     *,

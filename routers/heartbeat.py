@@ -34,6 +34,8 @@ async def heartbeat(
     # 앱은 안부를 매일 보내므로, 서버 스위치를 내리면 다음 안부 응답에서 전 기기가 정각 동작으로 돌아간다.
     # 조회 실패는 None — 앱은 이전 값을 유지한다(안부 수신 자체는 이미 끝났다).
     try:
+        if body.v2_capable is True:
+            await android_v2.mark_capable(db, user["user_id"], body.device_id)
         result["android_v2_active"] = await android_v2.is_active_for(db, user["user_id"], body.device_id)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[heartbeat] android_v2_active 조회 실패 device={body.device_id[:8]}: {e}")

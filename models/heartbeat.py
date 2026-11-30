@@ -42,6 +42,11 @@ class HeartbeatIn(BaseModel):
     v2_received: Optional[Any] = None
     # 기기 상태 스냅샷(백그라운드 차단·대기 버킷·알림 허용 등). heartbeat_logs.diag에 그대로 보관, 판정에 쓰지 않는다.
     diag: Optional[Any] = None
+    # v2 콜백을 가진 Android 앱(1.3.9 이후)이 **모든 안부에** 싣는다(true). 서버는 이걸 보고
+    # `devices.supports_push_heartbeat`를 켠다 — 그 플래그는 원래 `PUT /devices/fcm-token`(앱 포그라운드
+    # 진입)만 켰으므로, 업데이트 후 앱을 열지 않는 대상자는 영영 v2 대상이 되지 못했다. 끄는 것은
+    # 여전히 fcm-token 경로(다운그레이드 자가 치유)다.
+    v2_capable: Optional[Any] = None
 
 
 class HeartbeatOut(BaseModel):

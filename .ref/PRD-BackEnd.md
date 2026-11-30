@@ -621,13 +621,14 @@ Response: 200 OK
 
 #### Android FCM v2 필드 (2026-11-30, 앱 저장소 `.ref/Android-FCM-v2-정시트리거-체크리스트.md` Phase C)
 
-요청에 선택 필드 3개가 추가됐다 — 셋 다 **`Any`로 받고**(형식이 틀려도 422 없음) `_clean_v2_fields`가 걸러낸다.
+요청에 선택 필드 4개가 추가됐다 — 셋 다 **`Any`로 받고**(형식이 틀려도 422 없음) `_clean_v2_fields`가 걸러낸다.
 
 | 필드 | 뜻 | 저장 |
 |---|---|---|
 | `trigger` | 이 안부를 보낸 경로(`fcm_v2`·`one-off`·`periodic`·`foreground`·`manual`·`recovery` 등) | `heartbeat_logs.trigger` (32자) |
 | `v2_received` | 오늘 이 기기에서 v2 콜백이 불렸는가 | 저장 안 함 — 자동 제외(③) 판정 입력 |
 | `diag` | 기기 상태 스냅샷(백그라운드 차단·대기 버킷·알림 허용 등, 평면 dict) | `heartbeat_logs.diag` JSONB (20키, 문자열 64자) |
+| `v2_capable` | v2 콜백을 가진 Android 앱이 모든 안부에 싣는 `true` | `devices.supports_push_heartbeat`를 켠다(Android만). 원래 이 플래그는 `PUT /devices/fcm-token`(앱 포그라운드)만 켰으므로, 업데이트 후 앱을 열지 않는 대상자가 v2 대상에 못 들어왔다. 끄는 것은 여전히 fcm-token 경로 |
 
 - **v2 대상 판정은 `services/android_v2.py` 한 곳**이다 — 정각 v2 잡의 발송 대상과 `android_v2_active`가 같은 SQL 조각(`target_condition_sql`)을 쓴다. 조건: 스위치 `ENABLE_ANDROID_V2_TRIGGER` · Android · FCM 토큰 · `invite_code` · `android_v2_excluded = false` · (`android_v2_test` 또는 `ANDROID_V2_ALL_DEVICES` + `supports_push_heartbeat`). 앱은 이 값이 true일 때만 알람·one-off를 예약시각 +5분으로 미룬다 — 두 판정이 어긋나면 v2·알람 충돌이나 매일 5분 지연이 생긴다.
 - **기기별 자동 제외(③)**: 그날 v2를 보낸 뒤(`android_v2_trigger_slot`이 오늘 자정 이후 ~ 지금) 도착한 **새 당일 자동 안부**가 `v2_received=false`면 `devices.android_v2_miss_streak` +1, `true`면 0. **3일 연속이면 `android_v2_excluded = true`** → 발송 대상에서 빠지고 앱도 다음 응답부터 정각 동작. `v2_received`가 없으면(구버전·iOS) 판정하지 않는다. 해제: FCM 토큰 변경(`PUT /devices/fcm-token`, 재설치) 또는 `POST /admin/android-v2-exclude`.
@@ -672,7 +673,7 @@ Response: 200 OK
 | `suspicious` | optional | **`False`(정상/활동확인)** | 과거 required였으나 누락으로 400 내지 않도록 안전 기본값 부여 — 누락을 "정상"으로 흡수해 거짓 경고 방지 |
 | `battery_level` | optional | `None` | `0~100` |
 | `scheduled_key` | optional | `None` | idempotency key |
-| `trigger` · `v2_received` · `diag` | optional | `None` | Android FCM v2 Phase C — 타입 제약 없이 받고 서버가 정리(위 "Android FCM v2 필드") |
+| `trigger` · `v2_received` · `diag` · `v2_capable` | optional | `None` | Android FCM v2 Phase C — 타입 제약 없이 받고 서버가 정리(위 "Android FCM v2 필드") |
 
 > ⚠️ **`extra="forbid"`로 절대 변경 금지** — 변경 시 신버전이 추가한 필드 때문에 구버전 호환이 깨지고, 위 "버전 체크 skip" 전제가 무너진다. 라우터는 `body.model_dump()`로 처리 로직에 넘기므로 extra 필드는 검증 단계에서 드롭되어 처리 로직은 알려진 필드만 받는다(부수효과 없음).
 >

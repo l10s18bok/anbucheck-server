@@ -178,3 +178,33 @@ def test_new_fcm_token_lifts_the_exclusion_but_same_token_does_not(monkeypatch):
             r = await db.fetchrow("SELECT android_v2_excluded e, android_v2_miss_streak s, fcm_token t FROM devices WHERE id=$1", pk)
             assert (r["e"], r["s"], r["t"]) == (False, 0, "new-token")
     run(body)
+
+
+def test_v2_capable_heartbeat_turns_on_support_without_opening_the_app(monkeypatch):
+    """업데이트 후 앱을 열지 않은 대상자도 안부 한 번으로 v2 대상이 된다(전체 확대 스위치 켜진 경우)."""
+    _set_flags(monkeypatch, all_devices=True)
+
+    async def body(database):
+        from models.heartbeat import HeartbeatIn
+        from routers.heartbeat import heartbeat
+        async with database.get_pool().acquire() as db:
+            uid, pk = await add_device(db, platform="android", push_hb=False)
+            ios_uid, ios_pk = await add_device(db, platform="ios", push_hb=False)
+            dev = await _dev_id(db, uid)
+            today = datetime.now(SEOUL).date().isoformat()
+            # 구버전 payload — 바뀌지 않는다
+            p = _payload(f"{today}_18:00"); p["device_id"] = dev
+            out = await heartbeat(HeartbeatIn(**p), {"user_id": uid}, db)
+            assert out.android_v2_active is False
+            assert await db.fetchval("SELECT supports_push_heartbeat FROM devices WHERE id=$1", pk) is False
+            # 새 앱 payload — 켜지고, 같은 응답이 곧바로 true
+            p = _payload(f"{today}_18:01"); p.update(device_id=dev, v2_capable=True)
+            out = await heartbeat(HeartbeatIn(**p), {"user_id": uid}, db)
+            assert await db.fetchval("SELECT supports_push_heartbeat FROM devices WHERE id=$1", pk) is True
+            assert out.android_v2_active is True
+            # iOS는 이 경로로 켜지 않는다(iOS 플래그는 확장 보유 여부 — fcm-token이 관리)
+            ios_dev = await _dev_id(db, ios_uid)
+            p = _payload(f"{today}_18:00"); p.update(device_id=ios_dev, v2_capable=True)
+            await heartbeat(HeartbeatIn(**p), {"user_id": ios_uid}, db)
+            assert await db.fetchval("SELECT supports_push_heartbeat FROM devices WHERE id=$1", ios_pk) is False
+    run(body)
