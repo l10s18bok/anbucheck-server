@@ -342,7 +342,7 @@ async def push_heartbeat_trigger(fcm_token: str, locale: str = "ko_KR", collapse
 
     iOS는 앱이 강제 종료되면 어떤 스케줄러도 돌지 않아, 킬 상태에서 실행되는 유일한
     경로가 **표시형 푸시가 띄우는 Notification Service Extension**이다(실측:
-    kr.co.anbucheck/.claude/rules/ios_nse_field_notes.md). 그 확장이 이 푸시를 받아
+    kr.co.anbucheck/.claude/docs/ios_nse_field_notes.md). 그 확장이 이 푸시를 받아
     heartbeat를 직접 전송하므로, 사용자가 알림을 **탭하지 않아도** 안부가 전달된다.
 
     - 발송 시각: 예약시각 **정각**(+2h가 아니다). 미수신 체크(+2h)보다 먼저 도착해야

@@ -544,7 +544,7 @@ async def job_ios_heartbeat_trigger() -> None:
     iOS는 앱이 강제 종료되면 어떤 스케줄러도 돌지 않는다. 킬 상태에서도 실행되는
     유일한 경로가 표시형 푸시가 띄우는 **Notification Service Extension**이며,
     그 확장이 heartbeat를 직접 전송한다(실측 근거:
-    kr.co.anbucheck/.claude/rules/ios_nse_field_notes.md — 킬 상태에서 확장 실행,
+    kr.co.anbucheck/.claude/docs/ios_nse_field_notes.md — 킬 상태에서 확장 실행,
     HTTPS 왕복 성공, 걸음수 조회까지 확인).
 
     ⚠️ **+2h가 아니라 정각이다.** 미수신 체크(job_heartbeat_check, +2h)보다 먼저
@@ -632,7 +632,7 @@ async def job_early_safety_net() -> None:
 
     `RUN_ANY_IN_BACKGROUND: ignore` 상태에서는 0차 알람과 1차 WorkManager job이
     한 게이트에 동시에 막혀, 그날 안부를 내보내는 것이 서버 푸시 하나뿐이 된다
-    (kr.co.anbucheck/.claude/rules/android_scheduling_field_notes.md §8).
+    (kr.co.anbucheck/.claude/docs/android_scheduling_field_notes.md §8).
     지금까지 그 역할을 해 온 것은 `job_heartbeat_check`(+2h)의 안전망 푸시인데,
     **그 푸시를 쏘는 tick이 보호자 경고를 만드는 바로 그 tick**이라 안부가 7~14초 뒤
     도착하는데도 매일 미수신 판정이 먼저 났다. 이 잡이 1시간 앞서 같은 문을 연다.

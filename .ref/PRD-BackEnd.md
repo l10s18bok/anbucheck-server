@@ -65,8 +65,8 @@
 
 ## 2. 안부 확인 아키텍처 (서버 관점)
 
-> 📊 **전체 플로우차트**: [heartbeat_flowchart.md](../../kr.co.anbucheck/.claude/rules/heartbeat_flowchart.md) 참조
-> — 정본은 **앱 repo**(`kr.co.anbucheck/.claude/rules/`)에 있다. 서버 repo에 있던 사본은 2026-04-19 이후 갱신이 끊겨 폐기된 Silent Push 아키텍처를 설명하고 있었으므로 삭제했다. 사본을 다시 만들지 말 것 — 드리프트가 반복된다.
+> 📊 **전체 플로우차트**: [heartbeat_flowchart.md](../../kr.co.anbucheck/.claude/docs/heartbeat_flowchart.md) 참조
+> — 정본은 **앱 repo**(`kr.co.anbucheck/.claude/docs/`)에 있다. 서버 repo에 있던 사본은 2026-04-19 이후 갱신이 끊겨 폐기된 Silent Push 아키텍처를 설명하고 있었으므로 삭제했다. 사본을 다시 만들지 말 것 — 드리프트가 반복된다.
 > - 차트 2: 서버 Heartbeat 수신 후 판정 플로우 (suspicious 판정, 경고 해소/하향)
 > - 차트 3: Heartbeat 미수신 시 경고 플로우 (배터리 정보/주의/경고/긴급 등급)
 > - 차트 4: 경고 등급 상태도 (정상/주의/경고/긴급)
@@ -156,7 +156,7 @@ guardians: { subject_user_id:1, guardian_user_id:2 }
 
 ### 2.4 경고 발생 흐름
 
-> 📊 상세 플로우차트: [heartbeat_flowchart.md](../../kr.co.anbucheck/.claude/rules/heartbeat_flowchart.md) — 차트 2, 3, 5 참조
+> 📊 상세 플로우차트: [heartbeat_flowchart.md](../../kr.co.anbucheck/.claude/docs/heartbeat_flowchart.md) — 차트 2, 3, 5 참조
 
 **경고 등급 최종 확정 테이블 (4단계):**
 
@@ -691,7 +691,7 @@ Response: 200 OK
 - heartbeat 수신 시 해당 대상자의 active 경고가 있으면 → 자동 해소 (status: `resolved`) + 보호자에게 "정상 복귀" Push 발송
 - 대상자는 구독과 무관하게 항상 heartbeat 전송 (구독은 보호자가 관리)
 - 보호자 구독이 만료된 경우, heartbeat는 수신하되 보호자에게 경고/알림을 발송하지 않음
-- **서버 판정 로직** (상세: [heartbeat_flowchart.md](../../kr.co.anbucheck/.claude/rules/heartbeat_flowchart.md) 차트 2):
+- **서버 판정 로직** (상세: [heartbeat_flowchart.md](../../kr.co.anbucheck/.claude/docs/heartbeat_flowchart.md) 차트 2):
   - `is_first_today` 판정: 기기 로컬 타임존 자정 이후 수신 이력 — `heartbeat_logs` INSERT **전**에 조회해야 정확 (INSERT 이후엔 항상 false). `auto_report` / `steps` 알림 **중복 방지에만** 사용. heartbeat_logs INSERT는 매번 수행 (이력·차트용)
     - **legacy timezone alias 처리**: Android `flutter_timezone`이 반환하는 "US/Pacific", "Japan", "ROK", "PRC", "Brazil/East" 등 legacy IANA alias는 Railway PostgreSQL `pg_timezone_names`에 존재하지 않아 `AT TIME ZONE` 사용 시 `InvalidParameterValueError`로 크래시. `heartbeat_service.py`의 `is_first_today` 쿼리에 scheduler.py와 동일한 `pg_timezone_names LEFT JOIN COALESCE(..., 'Asia/Seoul')` CTE 패턴을 적용 — 미인식 alias는 Asia/Seoul로 폴백(날짜 경계가 UTC+9 기준으로 계산되나 크래시 없음).
     - ⚠️ **불변 규칙**: 사용자 제공 timezone 문자열을 SQL `AT TIME ZONE`에 직접 전달하는 패턴은 사용 금지. 반드시 `WITH safe AS (SELECT COALESCE(z.name, 'Asia/Seoul') AS tz FROM (SELECT $N::text AS inp) t LEFT JOIN pg_timezone_names z ON z.name = t.inp)` CTE를 앞에 두고 `safe.tz`를 참조하거나, Python-side에서 버킷팅하여 SQL `AT TIME ZONE` 자체를 제거해야 한다.
@@ -1136,9 +1136,11 @@ Response: 200 OK
 - 인증: `require_subject_feature` — 대상자 또는 invite_code를 가진 G+S 보호자
 - 구독 상태로 게이팅하지 않는다(본인 데이터. 앱이 만료 시 버튼 자체를 숨긴다)
 - rate limit: `steps:{user_id}` 60초 10회 (`STEPS_RATE_LIMIT`)
-- 적재: `heartbeat_logs`에 `scheduled_key = "steps_<기기 로컬 날짜>"`로 **하루 1행** upsert.
-  걸음수는 자정 누적값이라 단조 증가하므로 `GREATEST`로 최댓값만 유지하며, 나중에 도착한
-  진짜 heartbeat가 더 크면 차트의 일별 `MAX` 집계에서 자연히 그쪽이 이긴다
+- **적재하지 않는다(2026-10-17 변경).** 예전에는 `heartbeat_logs`에 `scheduled_key = "steps_<기기 로컬 날짜>"`로
+  하루 1행을 upsert했는데, 정시 안부가 오기 전에 보호자 차트에 오늘 막대가 먼저 나타나 혼란을 만들었다.
+  지금은 N일 이력을 돌려주되 **오늘 칸에만** `max(저장된 값, 요청 값)`을 얹어 응답한다 — 오늘 값은 이 응답에만
+  존재한다. 저장 코드를 되살리지 말 것(`subject_service.record_steps_snapshot`). 과거에 적재된 `steps_` 행은
+  그대로 두며 읽기에서 계속 집계된다. `steps_` 키는 지금 §4.17.2(지난 걸음수 채우기)만 만든다
 
 > ⚠️ **이것은 안부 보고가 아니다.** 다음 셋을 **의도적으로** 하지 않는다 — "일관성 수정"으로 합치지 말 것.
 > - `devices.last_seen` 갱신 — 갱신하면 버튼을 누른 것만으로 미수신 체크(예약시각 +2h)가 무력화되어
@@ -1155,6 +1157,51 @@ Response: 200 OK
 > 안 하면 날짜 해석 실패로 `server_ts` 폴백해 자정 근처에서 차트 날짜가 어긋난다),
 > `admin_diag.recent_logs`(진단 목록 오염 방지). 회귀 테스트: `tests/test_heartbeat_keys.py::TestStepsSnapshotKey`
 
+
+### 4.17.2 지난 걸음수 채우기 (2026-11-29, 앱 1.3.8+73)
+```
+POST /api/v1/devices/me/steps-backfill
+Headers:
+  Authorization: Bearer <device_token>
+Body:
+{
+  "days": [ {"date": "2026-11-23", "steps": 128}, ... ]   // 최대 10개, steps 0 ~ 200000
+}
+Response: 200 OK
+{
+  "filled":  ["2026-11-23"],          // 이번에 채운 날짜
+  "skipped": ["2026-11-21", ...]      // 이미 값이 있음·범위 밖·충돌
+}
+```
+
+안부가 나가지 못한 날(망 두절·기기 꺼짐·백그라운드 차단)의 걸음수를 **나중에 기기 기록으로** 채운다.
+앱이 포그라운드(콜드 스타트·복귀)에서 하루 1회, 기기에 남은 최근 일별 걸음수를 통째로 보낸다
+(Android 9일 / iOS 6일 — 기기 보관 기간 10일·7일보다 하루 적게). **어느 날이 비었는지는 서버가 판정한다** —
+앱 쪽 표시(`lastHeartbeatDate` 등)는 Dart·Kotlin v2·iOS 확장·보류 큐가 각자 보내 신뢰할 수 없다.
+같은 요청이 두 번 와도 결과가 같다. 구현: `services/step_backfill.py`.
+
+- 인증: `require_subject_feature` — 대상자 또는 invite_code를 가진 G+S 보호자. 아니면 **403**
+  (`대상자 기능이 활성화되어야 합니다`)
+- rate limit: `steps_backfill:{user_id}` (`STEPS_RATE_LIMIT`)
+- 받는 범위: `[max(오늘 − 9일, 가입일), 어제]` (기기 `devices.timezone` 기준). **오늘은 받지 않는다** —
+  오늘 칸은 정시 전송의 몫이다(§4.17.1에서 오늘 저장을 없앤 이유와 같다)
+- 빈 날 판정: 그날로 귀속되는 기록 중 `steps_delta IS NOT NULL`인 것이 **하나도 없으면** 빈 날(0 포함하면 값 있음).
+  회복 전송(`recovery_`, 걸음수 null)만 있는 날은 빈 날이다. 날짜 귀속은 차트(`get_step_history`)와 **같은 함수**
+  `log_local_date`를 쓴다 — 어긋나면 채웠는데 안 보이거나, 보이는데 또 채운다
+- 적재: `heartbeat_logs`에 `scheduled_key = "steps_<날짜>"`, `suspicious=0`, `battery_level=NULL`로 INSERT.
+  ⚠️ `ON CONFLICT DO NOTHING`은 **충돌 열을 적지 않는다** — 유니크 인덱스가 부분 인덱스
+  (`WHERE scheduled_key IS NOT NULL`)라 `ON CONFLICT (device_id, scheduled_key)`는 실패한다
+- 같은 날짜가 두 번 오면 큰 값을 쓴다(일별 누적)
+- 로그: `[steps backfill] device_id=<8자> today=... window=... requested=N filled=[...] skipped=M`
+
+> ⚠️ **차트 전용 기록이다 — 안부 보고가 아니다.** `last_seen`·`devices.steps_delta`·`suspicious_count`·`alerts`·
+> 보호자 Push를 **건드리지 않는다.** 지난날 안부 키(`<날짜>_HH:mm`)로 넣으면 heartbeat 경로의 "지난 기록 보정"이
+> 활성 경고를 해소해 버린다(어제 증거로 오늘 경고를 지우는 거짓 안심). `steps_` 키가 안부 판정에서 제외돼야 하는
+> 이유와 대응 3곳은 §4.17.1 끝의 경고와 같다.
+
+> **실기기 검증 (2026-11-29~30)**: 샤오미 — 11-23 기록을 지운 뒤 앱 실행 → `requested=9 filled=['2026-11-23'] skipped=8`,
+> `steps_2026-11-23=128`. 아이폰 — 11-25 채움, 다음 날 재실행은 `filled=[]`. 11-29 12:37 403 1건은 원인 미확인
+> (인증 의존성상 서버에 invite_code가 없는 기기의 요청이었다는 뜻)
 
 ### 4.18 보호자 알림 설정 조회/변경
 ```
@@ -1705,7 +1752,7 @@ iOS는 앱이 강제 종료되면 어떤 클라 스케줄러도 돌지 않는다
 킬 상태에서도 실행되는 **유일한** 경로가 표시형 푸시가 띄우는 **Notification Service
 Extension**이고, 그 확장이 heartbeat를 직접 전송한다. 그래서 서버가 트리거가 된다.
 
-실측 근거는 앱 repo `kr.co.anbucheck/.claude/rules/ios_nse_field_notes.md`
+실측 근거는 앱 repo `kr.co.anbucheck/.claude/docs/ios_nse_field_notes.md`
 (2026-08-22, iPhone XS/iOS 17.4.1): **강제 종료 + 화면 잠금 상태**에서 확장이 실행됐고,
 HTTPS 왕복 200(1220ms/1613ms), 걸음수 조회(`steps=34`), 다른 프로세스가 심어둔 pending
 알림 제거까지 전부 성공했다.
@@ -1852,7 +1899,7 @@ Nms`, 기기별로는 `send_push`가 `subject_safety_net (토큰 앞 10자)`를 
 > 컬럼을 **처음 만드는** 배포에서만 "오늘 이미 지난 슬롯"을 백필한다(`database._migrate_slot_columns`) — 안 하면 첫 배포 직후 이미 처리된 사람이 다시 처리된다.
 
 
-> 📊 상세 플로우차트: [heartbeat_flowchart.md](../../kr.co.anbucheck/.claude/rules/heartbeat_flowchart.md) — 차트 3 참조
+> 📊 상세 플로우차트: [heartbeat_flowchart.md](../../kr.co.anbucheck/.claude/docs/heartbeat_flowchart.md) — 차트 3 참조
 
 ```
 실행 주기: 매 분 정각 (APScheduler CronTrigger(second=0))
