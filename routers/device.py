@@ -106,6 +106,8 @@ async def update_fcm_token(
     _v2_reset = (
         "android_v2_excluded = CASE WHEN fcm_token IS DISTINCT FROM $1 THEN false ELSE android_v2_excluded END, "
         "android_v2_miss_streak = CASE WHEN fcm_token IS DISTINCT FROM $1 THEN 0 ELSE android_v2_miss_streak END, "
+        "android_v2_excluded_at = CASE WHEN fcm_token IS DISTINCT FROM $1 THEN NULL ELSE android_v2_excluded_at END, "
+        "android_v2_miss_since = CASE WHEN fcm_token IS DISTINCT FROM $1 THEN NULL ELSE android_v2_miss_since END, "
     )
     if body.locale:
         await db.execute(

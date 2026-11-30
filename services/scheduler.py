@@ -1,6 +1,6 @@
 """APScheduler 기반 스케줄러
 
-- 매 1분: heartbeat 미수신 경고 체크 (예약시각 +2h ~ +2h30m 창)
+- 매 1분: heartbeat 미수신 경고 체크 (예약시각 +2h ~ +3h 창)
 - 매 1분: iOS heartbeat 트리거 푸시 (예약시각 ~ +30m 창)
 - 매 1분: Android 조기 미전송 알림 (예약시각 +60m ~ +90m 창, 미전송 대상)
 
@@ -9,7 +9,7 @@ services/schedule_claim.py 상단 주석을 먼저 읽을 것.
 - 매일 00:00 KST: 당일 보호자 알림 자정 일괄 삭제
 - 매일 00:00 KST: 구독 만료 체크
 - 매일 03:00 KST: 보호자 미연결 대상자 정리
-- 매일 04:00 KST: 30일 초과 heartbeat_logs 삭제
+- 매일 04:00 KST: 30일 초과 heartbeat_logs 삭제 + Android v2 자동 제외 7일 만료
 """
 from __future__ import annotations
 
@@ -74,20 +74,31 @@ scheduler = AsyncIOScheduler(
 # 발화 시각(fire)부터 이 시간 안에서만 대상으로 잡는다. 상한을 두는 이유:
 #  · iOS 트리거 / +60m 알림: 너무 늦게 가면 의미가 없다. +60m 알림 창(~+90m)은 +2h 미수신 체크보다
 #    먼저 끝나야 하고, iOS 트리거는 오프라인 폴백(+45m)이 사용자 유도를 이미 맡는다.
-#  · 미수신 체크: +2h30m까지. 그 뒤엔 그날 판정을 포기한다(다음 날 사다리로 넘어감).
+#  · 미수신 체크: +3h까지(2026-11-30, 30분→60분). 그 뒤엔 그날 판정을 포기한다(다음 날 사다리로 넘어감).
+#    넓힌 이유: 한 tick 처리량에 상한이 있어(아래) 서버 장애일처럼 미수신이 한꺼번에 몰리면 창이 끝나
+#    **그날 보호자 경고가 나가지 않는다**. 늦게라도 나가는 쪽이 낫다(평소에는 +2h 직후에 끝난다).
+#    예약시각 상한이 21:00이라 +3h는 자정에서 정확히 끝난다(창은 자정에서 자연히 잘린다 — schedule_claim).
 IOS_TRIGGER_WINDOW_MIN = 30
 EARLY_NET_WINDOW_MIN = 30
-MISSED_CHECK_WINDOW_MIN = 30
+MISSED_CHECK_WINDOW_MIN = 60
 
-# 한 tick에서 선점하는 최대 건수. 한 번에 전부 선점하면 처리 도중 프로세스가 죽을 때
+# 한 번에 선점하는 최대 건수. 한 번에 전부 선점하면 처리 도중 프로세스가 죽을 때
 # "선점만 되고 처리되지 않은" 대상이 커진다. 못 잡은 나머지는 다음 tick(창 안)이 이어받는다.
 PUSH_JOB_BATCH = 1500
 MISSED_CHECK_BATCH = 300
+# 미수신 체크는 한 tick 안에서 이 시간(초) 안에 끝날 만큼만 "선점 → 처리"를 반복한다(2026-11-30). 예전에는
+# tick당 1회(300건)라 처리 속도와 무관하게 분당 300건이 상한이었다. 다음 묶음은 **직전 묶음이 걸린 시간만큼 더
+# 해도 예산 안일 때만** 시작한다 — 묶음 하나가 수십 초라(실측 300건 37초), 시작 시각만 보면 60초를 넘겨 다음
+# tick이 버려진다(Discord "겹침" 경보).
+MISSED_CHECK_TICK_BUDGET_S = 45
 
 # 푸시 전용 잡의 동시 발송 상한 — FCM 전용 스레드풀(push_service._FCM_THREADS, 기본 20)과 맞춘다.
 _PUSH_JOB_CONCURRENCY = int(os.getenv("FCM_THREADS", "20"))
 # 미수신 체크 동시 처리 수. 행마다 자기 DB 커넥션을 쓰므로 스케줄러 풀(database.py 주석 참조) 안에서 정한다.
-MISSED_CHECK_CONCURRENCY = int(os.getenv("MISSED_CHECK_CONCURRENCY", "5"))
+# ⚠️ 풀에서 락 커넥션 4개 + 여유 2개를 뺀 값을 넘지 않게 묶는다 — 넘으면 다른 잡의 락 획득이 시간 초과돼
+# "DB 응답 없음" 거짓 경보가 난다. (Railway 변수로 SCHED_POOL_MAX=10이 남아 있으면 4가 된다.)
+_SCHED_POOL_MAX = int(os.getenv("SCHED_POOL_MAX", "16"))
+MISSED_CHECK_CONCURRENCY = max(1, min(int(os.getenv("MISSED_CHECK_CONCURRENCY", "8")), _SCHED_POOL_MAX - 6))
 
 
 def _singleton(lock_key: int):
@@ -124,11 +135,13 @@ def _singleton(lock_key: int):
 # ─────────────────────────────────────────────────────────────
 
 async def job_heartbeat_check() -> None:
-    """예약시각 +2h ~ +2h30m 창에서 오늘 안부가 없는 대상을 선점해 미수신 판정을 한다.
+    """예약시각 +2h ~ +3h 창에서 오늘 안부가 없는 대상을 선점해 미수신 판정을 한다.
 
     **정확히 +2h인 분**이 아니라 창 + 슬롯 선점이다(services/schedule_claim.py). tick을 놓치거나
     잡이 길어져도 창 안이면 다음 tick이 이어받고, 같은 슬롯을 두 번 처리하지 않는다 — 레플리카가
     둘 이상이어도 같은 분에 주의→경고가 한 번에 오르지 않는다.
+
+    한 tick 안에서 `MISSED_CHECK_TICK_BUDGET_S`초까지 "300건 선점 → 처리"를 반복한다(_run_missed_check).
 
     미수신 판정은 기기 로컬 타임존(devices.timezone) 기준이다 — "오늘 자정"과 "예약시각 +2h"를
     모두 기기 로컬 시각으로 계산한 뒤 UTC instant로 환산한다. 불량 zone은 pg_timezone_names
@@ -138,33 +151,22 @@ async def job_heartbeat_check() -> None:
     되돌려 재시도하면 같은 날 주의→경고가 한 번에 오를 수 있다. 실패한 행은 오류 알림으로 드러내고
     그날은 포기한다(다음 날 사다리가 이어진다).
     """
-    started = asyncio.get_running_loop().time()
-    now = datetime.now(timezone.utc)
+    await _run_missed_check(datetime.now(timezone.utc))
+
+
+async def _run_missed_check(now: datetime, *, budget_s: float | None = None) -> int:
+    """미수신 체크 1 tick. 처리한 사용자 수를 돌려준다(테스트용).
+
+    ⚠️ 묶음은 **순차**다 — 앞 묶음을 다 처리한 뒤 다음 묶음을 선점한다. 같은 사용자의 기기 둘이 서로 다른
+    묶음에 들어가도 동시에 처리되지 않는다(아래 "사용자 단위 직렬화"는 묶음 안의 동시 처리만 막는다).
+    """
+    if budget_s is None:
+        budget_s = MISSED_CHECK_TICK_BUDGET_S
+    loop = asyncio.get_running_loop()
+    started = loop.time()
     pool = get_sched_pool()
-
-    async with pool.acquire() as db:
-        claimed = await claim_due_devices(
-            db,
-            slot_column=SLOT_MISSED_CHECK,
-            offset_minutes=OFFSET_MISSED_CHECK,
-            window_minutes=MISSED_CHECK_WINDOW_MIN,
-            now=now,
-            limit=MISSED_CHECK_BATCH,
-            # invite_code가 있는 대상자만(claim_due_devices가 users.invite_code IS NOT NULL 보장).
-        )
-    if not claimed:
-        return
-
-    # **사용자 단위 직렬화**: alerts는 사용자 단위인데 선점은 기기 행 단위다. 한 사용자의 기기가
-    # 둘 이상이면 같은 tick에서 둘 다 처리되어 has_active_alert/create_alert의 check-then-insert가
-    # 겹치고 주의→경고가 한 번에 오른다. 사용자당 한 행(가장 최근에 본 기기)만 처리한다.
-    by_user: dict = {}
-    for r in claimed:
-        cur = by_user.get(r["user_id"])
-        if cur is None or r["last_seen"] > cur["last_seen"]:
-            by_user[r["user_id"]] = r
-    rows = list(by_user.values())
-
+    total_claimed = total_rows = 0
+    failed: list = []
     sem = asyncio.Semaphore(MISSED_CHECK_CONCURRENCY)
 
     async def _one(row) -> None:
@@ -174,18 +176,51 @@ async def job_heartbeat_check() -> None:
             async with pool.acquire() as db:
                 await _process_missed_heartbeat(db, dict(row))
 
-    results = await asyncio.gather(*(_one(r) for r in rows), return_exceptions=True)
-    failed = [r for r in results if isinstance(r, BaseException)]
+    while True:
+        batch_started = loop.time()
+        async with pool.acquire() as db:
+            claimed = await claim_due_devices(
+                db,
+                slot_column=SLOT_MISSED_CHECK,
+                offset_minutes=OFFSET_MISSED_CHECK,
+                window_minutes=MISSED_CHECK_WINDOW_MIN,
+                now=now,
+                limit=MISSED_CHECK_BATCH,
+                # invite_code가 있는 대상자만(claim_due_devices가 users.invite_code IS NOT NULL 보장).
+            )
+        if not claimed:
+            break
+
+        # **사용자 단위 직렬화**: alerts는 사용자 단위인데 선점은 기기 행 단위다. 한 사용자의 기기가
+        # 둘 이상이면 같은 묶음에서 둘 다 처리되어 has_active_alert/create_alert의 check-then-insert가
+        # 겹치고 주의→경고가 한 번에 오른다. 사용자당 한 행(가장 최근에 본 기기)만 처리한다.
+        by_user: dict = {}
+        for r in claimed:
+            cur = by_user.get(r["user_id"])
+            if cur is None or r["last_seen"] > cur["last_seen"]:
+                by_user[r["user_id"]] = r
+        rows = list(by_user.values())
+
+        results = await asyncio.gather(*(_one(r) for r in rows), return_exceptions=True)
+        failed.extend(r for r in results if isinstance(r, BaseException))
+        total_claimed += len(claimed)
+        total_rows += len(rows)
+        now_t = loop.time()
+        if len(claimed) < MISSED_CHECK_BATCH or (now_t - started) + (now_t - batch_started) > budget_s:
+            break
+
     for exc in failed:
         logger.error("[미수신 체크] 행 처리 실패: %r", exc)
     if failed:
         from services.notify import notify_error
         await notify_error("미수신 체크 행 처리 실패", failed[0])
-    elapsed_ms = int((asyncio.get_running_loop().time() - started) * 1000)
-    logger.info(
-        "[미수신 체크] 처리 — 선점 %d건 / 사용자 %d명 / 실패 %d건 / %dms",
-        len(claimed), len(rows), len(failed), elapsed_ms,
-    )
+    if total_claimed:
+        elapsed_ms = int((loop.time() - started) * 1000)
+        logger.info(
+            "[미수신 체크] 처리 — 선점 %d건 / 사용자 %d명 / 실패 %d건 / %dms",
+            total_claimed, total_rows, len(failed), elapsed_ms,
+        )
+    return total_rows
 
 
 async def _process_missed_heartbeat(db: asyncpg.Connection, row: dict) -> None:
@@ -444,6 +479,12 @@ async def job_cleanup_old_logs() -> None:
         await db.execute(
             "DELETE FROM rate_limits WHERE window_start < NOW() - INTERVAL '1 hour'"
         )
+        # Android FCM v2 ③ 자동 제외 7일 만료 — 실패해도 로그 정리는 이미 끝났다.
+        try:
+            from services.android_v2 import expire_exclusions
+            await expire_exclusions(db, datetime.now(timezone.utc))
+        except Exception as e:  # noqa: BLE001
+            logger.error("[Android v2] 자동 제외 만료 실패: %s", e)
     logger.info("30일 초과 heartbeat_logs + 만료 rate_limits 삭제 완료")
 
 

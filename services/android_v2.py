@@ -25,6 +25,13 @@ v2를 지원한다고 보고했는데 실제로는 콜백이 불리지 않는 �
 뜬다)는 v2로 구제되지 않고 원본 알림만 받는다. 그래서 v2를 보낸 날의 당일 안부가 "v2 콜백이 오늘
 불리지 않았다"(`v2_received=false`)고 말하면 연속 횟수를 올리고, 3일 연속이면 그 기기를 v2 대상에서 뺀다.
 콜백이 불렸으면(전송은 워커가 했더라도) 0으로 되돌린다.
+- ⚠️ **"3회"는 첫 실패부터 7일(`V2_EXCLUDE_DAYS`) 안의 실패만 센다**(2026-11-30). 구제 방식에서는 대부분의 날
+  v2 전에 안부가 나가 관찰 자체가 없으므로, 그대로 두면 몇 주에 걸친 띄엄띄엄 실패가 쌓여 제외됐다. 이번 횟수의
+  첫 실패 시각(`android_v2_miss_since`)이 7일보다 오래됐으면 1부터 다시 세고 기준점을 지금으로 옮긴다.
+  (진짜 이동 창보다 조금 덜 제외한다 — 제외가 해로운 쪽이라 안전한 방향이다.)
+- ⚠️ **자동 제외는 7일 뒤 풀린다**(`expire_exclusions`, 매일 04:00 정리 잡). 구글 쪽 일시 문제로 많은 기기가
+  한꺼번에 제외돼도 스스로 돌아온다. 다시 3회 실패하면 다시 제외된다. 관리자가 손으로 건 제외(`excluded_at` NULL)는
+  만료되지 않는다. 전체를 즉시 풀려면 `POST /admin/android-v2-exclude-reset-all`.
 - ⚠️ **`v2_received`가 없는 안부는 판정하지 않는다**(구버전·iOS·수동 보고). 시험폰 1.3.8+73은 이 필드를
   보내지 않으므로 이 규칙이 그 기기들을 건드리지 않는다.
 - ⚠️ v2를 보내기 **전에** 도착한 안부(정각 알람·워커가 보낸 대부분의 안부)는 세지 않는다 — 그날 v2 슬롯
@@ -46,8 +53,9 @@ logger = logging.getLogger(__name__)
 # 이 저장소 관례다(변수 변경은 재배포를 일으킨다 — scheduler.py ENABLE_ANDROID_V2_TRIGGER 주석).
 ANDROID_V2_ALL_DEVICES = os.getenv("ANDROID_V2_ALL_DEVICES", "false").lower() == "true"
 
-# ③ 연속 몇 번이면 제외하나
+# ③ 몇 번이면 제외하나 / 몇 일 안의 관찰만 세나 = 자동 제외가 몇 일 뒤 풀리나
 V2_MISS_STREAK_LIMIT = 3
+V2_EXCLUDE_DAYS = 7
 
 
 def _trigger_enabled() -> bool:
@@ -117,21 +125,31 @@ async def record_v2_outcome(
     try:
         if v2_received:
             await db.execute(
-                "UPDATE devices SET android_v2_miss_streak = 0 "
-                "WHERE device_id = $1 AND android_v2_miss_streak != 0",
+                "UPDATE devices SET android_v2_miss_streak = 0, android_v2_miss_since = NULL "
+                "WHERE device_id = $1 AND (android_v2_miss_streak != 0 OR android_v2_miss_since IS NOT NULL)",
                 device_id,
             )
             return
         # 오늘 v2를 이 안부보다 **먼저** 보낸 경우에만 센다(슬롯은 FCM 수락 뒤에도 남는 선점 표시).
+        # 이번 횟수의 첫 실패가 V2_EXCLUDE_DAYS보다 오래됐으면 1부터 다시 세고 기준점을 지금으로(위 모듈 주석).
         row = await db.fetchrow(
-            """UPDATE devices SET
-                   android_v2_miss_streak = android_v2_miss_streak + 1,
-                   android_v2_excluded = android_v2_excluded OR (android_v2_miss_streak + 1 >= $4)
-                WHERE device_id = $1
-                  AND android_v2_trigger_slot >= $2
-                  AND android_v2_trigger_slot <= $3
-            RETURNING android_v2_miss_streak, android_v2_excluded""",
-            device_id, local_midnight, now, V2_MISS_STREAK_LIMIT,
+            """UPDATE devices d SET
+                   android_v2_miss_streak = n.streak,
+                   android_v2_miss_since = CASE WHEN n.cont THEN d.android_v2_miss_since ELSE $3 END,
+                   android_v2_excluded = d.android_v2_excluded OR n.streak >= $4,
+                   android_v2_excluded_at = CASE WHEN NOT d.android_v2_excluded AND n.streak >= $4
+                                                 THEN $3 ELSE d.android_v2_excluded_at END
+                  FROM (SELECT id, c.cont,
+                               CASE WHEN c.cont THEN android_v2_miss_streak + 1 ELSE 1 END AS streak
+                          FROM devices
+                          CROSS JOIN LATERAL (SELECT COALESCE(android_v2_miss_since
+                                   >= $3::timestamptz - make_interval(days => $5::int), false) AS cont) c
+                         WHERE device_id = $1) n
+                 WHERE d.id = n.id
+                   AND d.android_v2_trigger_slot >= $2
+                   AND d.android_v2_trigger_slot <= $3
+            RETURNING d.android_v2_miss_streak, d.android_v2_excluded""",
+            device_id, local_midnight, now, V2_MISS_STREAK_LIMIT, V2_EXCLUDE_DAYS,
         )
         if row is None:
             return
@@ -145,3 +163,33 @@ async def record_v2_outcome(
             )
     except Exception as e:  # noqa: BLE001 — 판정 실패가 안부 수신을 깨면 안 된다
         logger.warning(f"[Android v2] 연속 미수신 갱신 실패 device={device_id[:8]}: {e}")
+
+
+async def expire_exclusions(db: asyncpg.Connection, now: datetime) -> int:
+    """자동 제외된 지 `V2_EXCLUDE_DAYS`일이 지난 기기를 다시 v2 대상으로 되돌린다(매일 04:00 정리 잡).
+
+    관리자가 손으로 건 제외(`android_v2_excluded_at` NULL)는 건드리지 않는다. 되돌린 기기 수를 돌려준다.
+    """
+    status = await db.execute(
+        """UPDATE devices SET android_v2_excluded = false, android_v2_excluded_at = NULL,
+                              android_v2_miss_streak = 0, android_v2_miss_since = NULL
+            WHERE android_v2_excluded = true
+              AND android_v2_excluded_at IS NOT NULL
+              AND android_v2_excluded_at < $1::timestamptz - make_interval(days => $2::int)""",
+        now, V2_EXCLUDE_DAYS,
+    )
+    n = int(status.rsplit(" ", 1)[-1]) if status else 0
+    if n:
+        logger.info(f"[Android v2] 자동 제외 만료 — {n}대 다시 v2 대상")
+    return n
+
+
+async def reset_all_exclusions(db: asyncpg.Connection) -> int:
+    """모든 기기의 제외·미수신 횟수를 즉시 푼다(관리자 일괄 해제 — 구글 쪽 장애로 대량 제외된 날의 복구용)."""
+    status = await db.execute(
+        """UPDATE devices SET android_v2_excluded = false, android_v2_excluded_at = NULL,
+                              android_v2_miss_streak = 0, android_v2_miss_since = NULL
+            WHERE android_v2_excluded = true OR android_v2_miss_streak != 0
+               OR android_v2_miss_since IS NOT NULL"""
+    )
+    return int(status.rsplit(" ", 1)[-1]) if status else 0

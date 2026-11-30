@@ -18,12 +18,14 @@ _sched_pool: asyncpg.Pool | None = None    # 스케줄러 전용 (아래 주석 
 # acquire가 대기하다가 쿼리가 **다음 분**에 실행되어 그 분 집단이 통째로 누락될 수 있었고,
 # 반대로 잡 하나가 락 커넥션 + 본문 커넥션을 오래 쥐면 API가 줄어들었다.
 #
-# ⚠️ 인스턴스당 총 커넥션 = DB_POOL_MAX + SCHED_POOL_MAX (기본 10 + 10).
+# ⚠️ 인스턴스당 총 커넥션 = DB_POOL_MAX + SCHED_POOL_MAX (기본 10 + 16).
 #    (인스턴스 수 × 워커 수 × 이 값)이 Postgres max_connections를 넘지 않게 운영에서 조정할 것.
 #    넘으면 기동 시 "too many connections"로 죽는다.
 #
-# 스케줄러 풀 크기 근거: 잡 3개가 실행 내내 락 커넥션을 1개씩 쥔다(3) + 미수신 체크 병렬도
-# (MISSED_CHECK_CONCURRENCY, 기본 5) + 여유 2 = 10.
+# 스케줄러 풀 크기 근거: 매분 도는 잡 4개(미수신 체크·iOS 트리거·+60m·v2)가 실행 내내 락 커넥션을
+# 1개씩 쥔다(4) + 미수신 체크 병렬도(MISSED_CHECK_CONCURRENCY, 기본 8) + 푸시 잡의 선점·해제 쿼리 여유 4 = 16.
+# ⚠️ 모자라면 다른 잡의 락 획득이 SCHED_LOCK_TIMEOUT을 넘겨 **"DB 응답 없음" 거짓 경보**가 난다 — 병렬도를
+# 올리려면 이 값부터 올린다(scheduler.py가 병렬도를 `SCHED_POOL_MAX - 6` 이하로 묶는다).
 # ─────────────────────────────────────────────────────────────
 
 # API 요청이 풀 커넥션을 기다리는 최대 시간(초). 넘으면 503으로 거절한다.
@@ -48,7 +50,7 @@ LOCK_CLEANUP_SUBJECTS = 4    # 미연결 대상자 정리
 LOCK_CLEANUP_LOGS = 5        # heartbeat_logs 30일 초과 삭제
 LOCK_IOS_HB_TRIGGER = 6      # iOS 예약시각 heartbeat 트리거 푸시
 LOCK_EARLY_SAFETY_NET = 7    # Android 예약시각 +60m 조기 미전송 알림
-LOCK_ANDROID_V2_TRIGGER = 8  # Android 예약시각 정각 FCM v2 트리거
+LOCK_ANDROID_V2_TRIGGER = 8  # Android FCM v2 구제 트리거(예약시각 +10m, 미전송 기기만)
 
 # 스케줄러 락 단계(커넥션 획득 + pg_try_advisory_lock)의 시간 상한(초).
 # 락 쿼리는 가장 가벼운 쿼리라 정상이면 수 ms다. 이 상한을 넘으면 DB(또는 그 사이 내부망)가
@@ -179,7 +181,7 @@ async def init_pool() -> None:
     _sched_pool = await asyncpg.create_pool(
         url,
         min_size=1,
-        max_size=int(os.environ.get("SCHED_POOL_MAX", "10")),
+        max_size=int(os.environ.get("SCHED_POOL_MAX", "16")),
         command_timeout=cmd_timeout,
     )
 
@@ -337,10 +339,10 @@ CREATE TABLE IF NOT EXISTS devices (
         "ALTER TABLE devices ADD COLUMN IF NOT EXISTS "
         "supports_push_heartbeat BOOLEAN NOT NULL DEFAULT false"
     )
-    # Android FCM v2 정각 트리거 **실기기 시험 모드** — 관리자가 기기별로 켠다
-    # (POST /api/v1/admin/android-v2-test-mode). /devices/me로 앱에 전달되어 그 기기만
-    # 알람(0차)을 끄고 WorkManager one-off을 +5분 민다 → 어느 트리거가 보냈는지 갈린다.
-    # 시험 전용 — 앱 저장소 .ref/Android-FCM-v2-정시트리거-체크리스트.md T5. 프로덕션 반영 시 제거.
+    # Android FCM v2 **실기기 시험 모드** — 관리자가 기기별로 켠다(POST /api/v1/admin/android-v2-test-mode).
+    # 지금 의미는 "전체 확대 스위치 없이도 이 기기를 v2 대상으로"뿐이다(services/android_v2.target_condition_sql).
+    # ⚠️ 1.3.7+72·1.3.8+73 시험 빌드는 /devices/me의 이 값을 보고 알람·one-off를 +5분 미뤘지만, 그 미루기는
+    # 2026-11-30 폐기됐다(1.3.8+74부터 앱은 읽지 않는다) — 되살리지 말 것. 시험이 끝나면 제거.
     await conn.execute(
         "ALTER TABLE devices ADD COLUMN IF NOT EXISTS "
         "android_v2_test BOOLEAN NOT NULL DEFAULT false"
@@ -356,6 +358,15 @@ CREATE TABLE IF NOT EXISTS devices (
     await conn.execute(
         "ALTER TABLE devices ADD COLUMN IF NOT EXISTS "
         "android_v2_excluded BOOLEAN NOT NULL DEFAULT false"
+    )
+    # ③ 만료(2026-11-30): 자동 제외된 시각(7일 뒤 다시 v2 대상 — services/android_v2.expire_exclusions)과
+    # 이번 미수신 횟수의 첫 실패 시각("3회"는 첫 실패부터 7일 안의 실패만 센다). 관리자가 손으로 건 제외는
+    # excluded_at이 NULL이라 만료되지 않는다.
+    await conn.execute(
+        "ALTER TABLE devices ADD COLUMN IF NOT EXISTS android_v2_excluded_at TIMESTAMPTZ"
+    )
+    await conn.execute(
+        "ALTER TABLE devices ADD COLUMN IF NOT EXISTS android_v2_miss_since TIMESTAMPTZ"
     )
 
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_user ON devices (user_id)")

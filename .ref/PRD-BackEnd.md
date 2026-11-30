@@ -633,7 +633,7 @@ Response: 200 OK
 - **v2는 구제 트리거다(2026-11-30 결정)** — `job_android_v2_trigger`는 예약시각 **+10분 ~ +30분** 창에서 **그때까지 오늘 안부가 없는 기기에만** 보낸다(`OFFSET_ANDROID_V2_TRIGGER=10`, 창 20분). 앱의 알람·워커는 정각에 먼저 보내고, 보낸 기기는 선점 조건(`last_seen < 로컬자정`)에서 빠진다. 그래서 발송량이 "그 시각 전체"가 아니라 "+10분까지 못 보낸 기기"이고, 서버와 앱이 시각을 맞출 필요가 없다(예전 정각 v2 + 앱 +5분 미루기는 폐기). +60분 미전송 알림은 v2 기기도 받는다 — v2로도 못 보낸 기기의 다음 단계다.
 - **v2 대상 판정은 `services/android_v2.py` 한 곳**이다 — 발송 대상과 `android_v2_active`가 같은 SQL 조각(`target_condition_sql`)을 쓴다. 조건: 스위치 `ENABLE_ANDROID_V2_TRIGGER` · Android · FCM 토큰 · `invite_code` · `android_v2_excluded = false` · (`android_v2_test` 또는 `ANDROID_V2_ALL_DEVICES` + `supports_push_heartbeat`).
 - **v2 REST 발송은 토큰·연결을 재사용한다**(`push_service._v2_session` — `AuthorizedSession` + 스레드 수만큼의 연결 풀). firebase-admin의 `get_access_token()`은 부를 때마다 토큰을 새로 받으므로 건마다 부르지 말 것.
-- **기기별 자동 제외(③)**: 그날 v2를 보낸 뒤(`android_v2_trigger_slot`이 오늘 자정 이후 ~ 지금) 도착한 **새 당일 자동 안부**가 `v2_received=false`면 `devices.android_v2_miss_streak` +1, `true`면 0. **3일 연속이면 `android_v2_excluded = true`** → 발송 대상에서 빠진다(앱 동작은 그대로 — 정각 알람·워커). `v2_received`가 없으면(구버전·iOS) 판정하지 않는다. 해제: FCM 토큰 변경(`PUT /devices/fcm-token`, 재설치) 또는 `POST /admin/android-v2-exclude`.
+- **기기별 자동 제외(③)**: 그날 v2를 보낸 뒤(`android_v2_trigger_slot`이 오늘 자정 이후 ~ 지금) 도착한 **새 당일 자동 안부**가 `v2_received=false`면 `devices.android_v2_miss_streak` +1, `true`면 0. **3회면 `android_v2_excluded = true`** → 발송 대상에서 빠진다(앱 동작은 그대로 — 정각 알람·워커). ⚠️ 2026-11-30부터 **첫 실패부터 7일(`V2_EXCLUDE_DAYS`) 안의 실패만** 센다(`android_v2_miss_since` = 이번 횟수의 첫 실패 시각, 7일이 지나면 1부터 다시 — 구제 방식에서는 대부분의 날 관찰이 없어 띄엄띄엄 실패가 쌓였다). `v2_received`가 없으면(구버전·iOS) 판정하지 않는다. 해제: **자동 제외는 7일 뒤 자동으로 풀린다**(`android_v2_excluded_at`, 매일 04:00 정리 잡의 `expire_exclusions` — 다시 3회면 다시 제외), FCM 토큰 변경(`PUT /devices/fcm-token`, 재설치), `POST /admin/android-v2-exclude`(손으로 건 제외는 `excluded_at`이 NULL이라 만료되지 않는다), 전체 즉시 해제 `POST /admin/android-v2-exclude-reset-all`(푸시 없음).
 - `GET /devices/me`도 `android_v2_active`를 준다. `android_v2_test`는 설치된 1.3.7+72·1.3.8+73이 읽으므로 그 빌드가 사라질 때까지 함께 둔다.
 
 #### 기기 시간대 동기화 (`services/timezone_sync.py`, 2026-09-25)
@@ -1906,12 +1906,12 @@ Nms`, 기기별로는 `send_push`가 `subject_safety_net (토큰 앞 10자)`를 
 >
 > | | 옛 방식 | 현행 |
 > |---|---|---|
-> | 대상 조건 | 지금이 `fire`와 **같은 분** | `fire ≤ now < fire + 창` (미수신 +30m / iOS +30m / +60m 잡 +30m) |
+> | 대상 조건 | 지금이 `fire`와 **같은 분** | `fire ≤ now < fire + 창` (미수신 +60m(2026-11-30, 30→60) / iOS +30m / +60m 잡 +30m / v2 +10m 시작 +20m) |
 > | tick 1회 누락(배포·재시작·지연) | 그 분 집단 **영구 누락** | 창 안이면 다음 tick이 이어받음(최대 +1분) |
 > | 중복 방지 | advisory lock(겹쳐 도는 것만 막음) | `devices.{ios_trigger,early_net,missed_check}_slot`(그날 슬롯의 UTC 시각)을 `UPDATE … RETURNING`으로 선점 — 레플리카가 몇 개든 한 슬롯은 한 번 |
 > | 처리 직전 재확인 | 없음(SELECT 후 순차 처리 → 뒤쪽 행이 오발송) | 선점 UPDATE의 `last_seen < 로컬자정` + 미수신 체크는 행 처리 직전 재조회 |
-> | 처리 방식 | 순차 `await` | 푸시 잡 동시성 20(FCM 스레드풀), 미수신 체크 동시성 5(행마다 자기 커넥션, 사용자 단위 직렬화) |
-> | 한 tick 상한 | 없음 | 푸시 잡 1,500건 / 미수신 300건 선점, 나머지는 다음 tick이 창 안에서 처리 |
+> | 처리 방식 | 순차 `await` | 푸시 잡 동시성 20(FCM 스레드풀), 미수신 체크 동시성 8(2026-11-30, 5→8 — `SCHED_POOL_MAX - 6` 이하로 묶임, 행마다 자기 커넥션, 사용자 단위 직렬화) |
+> | 한 tick 상한 | 없음 | 푸시 잡 1,500건 선점 / 미수신은 300건씩 **40초까지 반복**(2026-11-30 — 예전엔 tick당 300건 고정이라 대량 미수신일에 30분 창이 끝나 그날 보호자 경고가 누락될 수 있었다). 나머지는 다음 tick이 창 안에서 처리 |
 >
 > **표시는 날짜가 아니라 슬롯 시각이다 — 되돌리지 말 것.** 날짜로 저장하면 예약시각을 18:00→21:00으로 바꾼 날 21:00 트리거가 나가지 않는다.
 > **하한 `fire ≤ now`는 반드시 유지** — 정각보다 일찍 보내면 iOS 확장이 무시하고 정상 Android 기기를 깨운다.
@@ -2619,7 +2619,7 @@ CMD ["python", "main.py"]
 
 | 항목 | 변경 | 근거 |
 |---|---|---|
-| API / 스케줄러 풀 분리 | `database.py`: API 풀(`DB_POOL_MAX`, 기본 10) + 스케줄러 풀(`SCHED_POOL_MAX`, 기본 10). 인스턴스당 총량 = 합. **(인스턴스×워커×합)이 Postgres `max_connections` 이하여야 한다** | 풀 하나를 같이 쓰면 API 폭주가 잡의 쿼리를 다음 분으로 밀어 그 분 집단이 누락될 수 있었다 |
+| API / 스케줄러 풀 분리 | `database.py`: API 풀(`DB_POOL_MAX`, 기본 10) + 스케줄러 풀(`SCHED_POOL_MAX`, 기본 16 — 2026-11-30 10→16: 매분 잡 4개의 락 커넥션 4 + 미수신 체크 동시성 8 + 여유 4). 인스턴스당 총량 = 합. **(인스턴스×워커×합)이 Postgres `max_connections` 이하여야 한다** | 풀 하나를 같이 쓰면 API 폭주가 잡의 쿼리를 다음 분으로 밀어 그 분 집단이 누락될 수 있었다 |
 | 풀 획득 타임아웃 | `DB_ACQUIRE_TIMEOUT`(기본 10초) 초과 시 **503 + `Retry-After: 5`** | 무한 대기하면 클라이언트가 이미 포기한 요청을 서버가 끝까지 처리해 재시도 폭주로 번진다 |
 | heartbeat 푸시를 응답 뒤로 | `push_service.begin/spawn_deferred_pushes`. 설정 조회 등 DB는 요청 안에서 끝내고 **발송만** 백그라운드. 종료 시 `drain_background_pushes`가 DB 풀 닫기 전에 대기 | 예전엔 FCM 왕복(수백 ms) 내내 DB 커넥션을 쥐어 풀이 처리량 천장이었다 |
 | FCM 전용 스레드풀 | `FCM_THREADS`(기본 20), `FCM_HTTP_TIMEOUT`(기본 10초, SDK 기본 120초) | 기본 executor는 `cpu+4`라 사양에 따라 달라지고 다른 `to_thread`와 풀을 나눠 썼다 |
@@ -2636,7 +2636,7 @@ CMD ["python", "main.py"]
 | iOS 트리거 1회 실행 (대상 300) | 90초 → **1분 초과, 다음 tick 버려짐** | 4.6초 |
 | iOS 트리거 (대상 3,000) | — | 1 tick에 1,500건 22.7초, 나머지는 다음 tick |
 | 미수신 체크 (대상 100) | 61초 → **1분 초과** | 12초 |
-| 미수신 체크 (대상 1,000) | — | 1 tick에 300건 37초, 나머지는 창(30분) 안에서 이어서 |
+| 미수신 체크 (대상 1,000) | — | 1 tick에 300건 37초, 나머지는 창(30분) 안에서 이어서 — ⚠️ 2026-11-30 이후 tick 안 반복·동시성 8·창 60분으로 바뀜(재측정 안 함) |
 
 **남은 한계(코드로 못 푸는 것):** FCM 처리량(스레드 수·FCM 쿼터), 단일 Postgres, `devices` 전수 스캔(분당 3회 — 수십만 행까지는 무난).
 10만 단위 이상은 레플리카 증설(API는 무상태, 스케줄러는 슬롯 선점으로 안전) + `FCM_THREADS` 상향 + DB 사양 점검이 필요하다.
