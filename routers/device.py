@@ -12,6 +12,7 @@ from models.device import (
     StepsBackfillIn, StepsBackfillOut,
 )
 from models.guardian import StepHistoryOut
+from services import android_v2
 from services.step_backfill import backfill_steps
 from services.subject_service import record_steps_snapshot
 from services.timezone_sync import validated_new_timezone
@@ -87,6 +88,7 @@ async def get_my_device(
         is_also_subject=is_also_subject,
         invite_code=invite_code,
         android_v2_test=bool(row["android_v2_test"]),
+        android_v2_active=await android_v2.is_active_for(db, user["user_id"], row["device_id"]),
     )
 
 
@@ -98,15 +100,22 @@ async def update_fcm_token(
 ):
     # supports_push_heartbeat는 locale 유무와 무관하게 항상 기록한다 — 이 플래그가
     # 현재 실행 중인 클라를 반영해야 게이팅이 정확해진다(§구버전 하위호환).
+    #
+    # Android FCM v2 자동 제외(③)는 **토큰이 바뀌면 풀린다** — 재설치·새 앱 데이터라 v2 콜백이 다시 동작할
+    # 수 있다. SET의 오른쪽은 갱신 전 값을 보므로 `fcm_token IS DISTINCT FROM $1`은 옛 토큰과의 비교다.
+    _v2_reset = (
+        "android_v2_excluded = CASE WHEN fcm_token IS DISTINCT FROM $1 THEN false ELSE android_v2_excluded END, "
+        "android_v2_miss_streak = CASE WHEN fcm_token IS DISTINCT FROM $1 THEN 0 ELSE android_v2_miss_streak END, "
+    )
     if body.locale:
         await db.execute(
-            "UPDATE devices SET fcm_token = $1, locale = $2, "
+            "UPDATE devices SET " + _v2_reset + "fcm_token = $1, locale = $2, "
             "supports_push_heartbeat = $3, updated_at = NOW() WHERE user_id = $4",
             body.fcm_token, body.locale, body.supports_push_heartbeat, user["user_id"],
         )
     else:
         await db.execute(
-            "UPDATE devices SET fcm_token = $1, "
+            "UPDATE devices SET " + _v2_reset + "fcm_token = $1, "
             "supports_push_heartbeat = $2, updated_at = NOW() WHERE user_id = $3",
             body.fcm_token, body.supports_push_heartbeat, user["user_id"],
         )

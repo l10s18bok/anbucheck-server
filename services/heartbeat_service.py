@@ -104,6 +104,40 @@ async def _push_to_guardians(
     await push_service.dispatch_or_defer(fns)
 
 
+_TRIGGER_MAX_LEN = 32
+_DIAG_MAX_KEYS = 20
+_DIAG_MAX_STR = 64
+
+
+def _clean_v2_fields(payload: dict) -> tuple[str | None, bool | None, str | None]:
+    """Android FCM v2 Phase C 필드(trigger·v2_received·diag)를 저장 가능한 형태로 정리한다.
+
+    모델이 `Any`로 받으므로(형식이 틀려도 안부를 거부하지 않는다) 여기서 걸러낸다 — 이상한 값은 버린다.
+    반환: (trigger, v2_received, diag_json)
+    """
+    trigger = payload.get("trigger")
+    trigger = trigger[:_TRIGGER_MAX_LEN] if isinstance(trigger, str) and trigger else None
+
+    v2_received = payload.get("v2_received")
+    v2_received = v2_received if isinstance(v2_received, bool) else None
+
+    diag_json = None
+    diag = payload.get("diag")
+    if isinstance(diag, dict):
+        clean = {}
+        for k, v in list(diag.items())[:_DIAG_MAX_KEYS]:
+            if not isinstance(k, str):
+                continue
+            if isinstance(v, str):
+                v = v[:_DIAG_MAX_STR]
+            elif not (v is None or isinstance(v, (bool, int, float))):
+                continue
+            clean[k[:_DIAG_MAX_STR]] = v
+        if clean:
+            diag_json = json.dumps(clean, ensure_ascii=False)
+    return trigger, v2_received, diag_json
+
+
 async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict) -> dict:
     device_id = payload["device_id"]
 
@@ -328,11 +362,13 @@ async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict)
     # 트랜잭션으로 묶는 이유: INSERT가 먼저 커밋된 뒤 devices 갱신 전에 프로세스가 죽으면, 재시도가
     # 위쪽 SELECT dedup에 걸려 **last_seen이 영영 갱신되지 않는다**(= 정상 기기가 미수신으로
     # 판정된다). 둘이 함께 커밋되거나 함께 사라져야 한다. 트랜잭션 안에 네트워크 호출은 없다.
+    trigger, v2_received, diag_json = _clean_v2_fields(payload)
     async with db.transaction():
         inserted_id = await db.fetchval(
             """INSERT INTO heartbeat_logs
-               (device_id, steps_delta, suspicious, battery_level, client_ts, server_ts, scheduled_key)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)
+               (device_id, steps_delta, suspicious, battery_level, client_ts, server_ts, scheduled_key,
+                trigger, diag)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
                ON CONFLICT DO NOTHING
                RETURNING id""",
             device_id,
@@ -342,6 +378,8 @@ async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict)
             payload["timestamp"],
             now_dt,
             scheduled_key,
+            trigger,
+            diag_json,
         )
         # manual=true는 사용자의 의도적 액션이라 dedup 대상이 아니다(위 SELECT 가드와 같은 기준).
         if inserted_id is None and not manual and scheduled_key:
@@ -387,6 +425,15 @@ async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict)
                 battery_level, now_dt, user_id, device_id,
             )
 
+    # Android FCM v2 기기별 자동 제외(③, services/android_v2.py) — **새로 기록된 당일 자동 안부만**.
+    # 수동 보고·지난 기록·회복 신호는 "오늘 v2가 불렸나"를 대표하지 않는다. 트랜잭션 밖에서 하는 이유:
+    # 판정 실패가 안부 기록을 되돌리면 안 된다(함수가 예외를 삼킨다).
+    if is_todays_report and not manual and scheduled_key and v2_received is not None:
+        from services.android_v2 import record_v2_outcome
+        await record_v2_outcome(
+            db, device_id=device_id, v2_received=v2_received,
+            local_midnight=local_midnight, now=now_dt,
+        )
 
     # 지난 기록 보정 — 이력 적재와 생존 확인까지만 하고 끝낸다.
     #

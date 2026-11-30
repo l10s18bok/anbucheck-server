@@ -71,3 +71,6 @@ class DeviceInfoOut(BaseModel):
     invite_code: str | None = None
     # Android FCM v2 실기기 시험 모드(시험 전용) — 앱이 알람 끔·one-off +5분을 적용한다.
     android_v2_test: bool = False
+    # 서버가 지금 이 기기에 정각 v2를 보내는 중인가 — heartbeat 응답과 같은 값(services/android_v2.py).
+    # ⚠️ 위 android_v2_test는 설치된 1.3.7+72·1.3.8+73이 읽으므로 그 빌드가 사라질 때까지 함께 둔다.
+    android_v2_active: bool = False

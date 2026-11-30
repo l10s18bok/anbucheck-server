@@ -345,6 +345,18 @@ CREATE TABLE IF NOT EXISTS devices (
         "ALTER TABLE devices ADD COLUMN IF NOT EXISTS "
         "android_v2_test BOOLEAN NOT NULL DEFAULT false"
     )
+    # Android FCM v2 기기별 자동 제외(체크리스트 Phase C ③, services/android_v2.py) —
+    # v2를 보낸 날 앱이 "오늘 v2 콜백이 불리지 않았다"(`v2_received=false`)고 보고한 연속 일수와,
+    # 3일 연속이면 켜지는 제외 표시. 제외된 기기는 정각 v2를 받지 않고 앱도 정각 동작으로 돌아간다.
+    # FCM 토큰이 바뀌면(재설치) 둘 다 초기화된다(routers/device.py).
+    await conn.execute(
+        "ALTER TABLE devices ADD COLUMN IF NOT EXISTS "
+        "android_v2_miss_streak INTEGER NOT NULL DEFAULT 0"
+    )
+    await conn.execute(
+        "ALTER TABLE devices ADD COLUMN IF NOT EXISTS "
+        "android_v2_excluded BOOLEAN NOT NULL DEFAULT false"
+    )
 
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_user ON devices (user_id)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_last_seen ON devices (last_seen)")
@@ -428,6 +440,11 @@ CREATE TABLE IF NOT EXISTS heartbeat_logs (
     await conn.execute("""
 ALTER TABLE heartbeat_logs ADD COLUMN IF NOT EXISTS scheduled_key TEXT
 """)
+    # 어느 경로가 이 안부를 보냈나 + 진단값(Android FCM v2 Phase C — 앱 1.3.9 이후만 싣는다, 구버전은 NULL).
+    # trigger: fcm_v2 / one-off / periodic / alarm / foreground / manual / recovery 등 앱이 정한 문자열.
+    # diag: 기기 상태 스냅샷(백그라운드 차단·대기 버킷·알림 허용·v2 수신 여부 등) — 통계·진단 전용, 판정에 쓰지 않는다.
+    await conn.execute("ALTER TABLE heartbeat_logs ADD COLUMN IF NOT EXISTS trigger TEXT")
+    await conn.execute("ALTER TABLE heartbeat_logs ADD COLUMN IF NOT EXISTS diag JSONB")
     await conn.execute("""
 CREATE UNIQUE INDEX IF NOT EXISTS idx_heartbeat_device_schedkey
 ON heartbeat_logs (device_id, scheduled_key)

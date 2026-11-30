@@ -1,5 +1,5 @@
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Optional
+from typing import Any, Optional
 
 
 class HeartbeatIn(BaseModel):
@@ -32,6 +32,16 @@ class HeartbeatIn(BaseModel):
     # ⚠️ max_length를 걸지 말 것 — 초과 시 heartbeat 자체가 422로 거부된다(위 하위호환
     #    계약 위반). 길이·유효성 검사는 timezone_sync가 하고, 무효면 조용히 무시한다.
     timezone: Optional[str] = None
+    # ── Android FCM v2 Phase C (앱 저장소 .ref/Android-FCM-v2-정시트리거-체크리스트.md) ──
+    # ⚠️ 셋 다 `Any`로 받는다 — 타입·길이 제약을 걸면 형식이 어긋난 안부가 422로 거부된다(위 계약 위반).
+    #    정리는 services/heartbeat_service.py `_clean_v2_fields`가 하고, 이상한 값은 버린다.
+    # 이 안부를 보낸 경로(fcm_v2 / one-off / periodic / alarm / foreground / ...). 통계 전용.
+    trigger: Optional[Any] = None
+    # 오늘 v2 콜백이 이 기기에서 불렸는가(Kotlin이 기록한 수신 날짜 == 오늘). 기기별 자동 제외(③)의 입력.
+    # 없으면(구버전·iOS) 판정하지 않는다.
+    v2_received: Optional[Any] = None
+    # 기기 상태 스냅샷(백그라운드 차단·대기 버킷·알림 허용 등). heartbeat_logs.diag에 그대로 보관, 판정에 쓰지 않는다.
+    diag: Optional[Any] = None
 
 
 class HeartbeatOut(BaseModel):
@@ -39,3 +49,7 @@ class HeartbeatOut(BaseModel):
     server_time: str
     heartbeat_hour: int
     heartbeat_minute: int
+    # 서버가 지금 이 기기에 예약시각 정각 FCM v2를 보내는 중인가(services/android_v2.py `is_active_for`).
+    # Android 앱은 true일 때만 알람·one-off를 예약시각 +5분으로 미룬다. 조회 실패 시 None(앱은 이전 값 유지).
+    # 구버전 앱은 이 필드를 모르고 무시한다.
+    android_v2_active: Optional[bool] = None

@@ -1,0 +1,129 @@
+"""Android FCM v2 정각 트리거 — **"이 기기에 v2를 보내는가"의 단일 판정** + 기기별 자동 제외.
+
+앱 저장소 `.ref/Android-FCM-v2-정시트리거-체크리스트.md` Phase C 「되돌림 장치」 ①·③.
+
+## 왜 판정을 한 곳에 두나
+같은 조건을 두 곳이 쓴다.
+- 정각 v2 잡(`job_android_v2_trigger`)의 **발송 대상**
+- heartbeat 응답·`/devices/me`의 **`android_v2_active`** — 앱은 이 값이 true일 때만 알람·one-off를
+  예약시각 +5분으로 미룬다(v2가 정각에 보내고, 실패한 날만 +5분에 백업)
+
+둘이 어긋나면 사고가 난다. 발송은 하는데 앱이 모르면 v2와 알람이 같은 순간에 겹치고, 발송을 멈췄는데
+앱이 모르면 그 기기는 매일 안부가 **5분 늦게** 나간다. 그래서 SQL 조건과 스위치를 이 파일 하나에서만 만든다.
+
+## 판정 (모두 참이어야 v2 대상)
+- 서버 스위치 `ENABLE_ANDROID_V2_TRIGGER`(scheduler.py — 끄면 전 기기가 다음 응답부터 정각 복귀)
+- Android · FCM 토큰 있음 · 대상자 기능 사용 중(`users.invite_code`)
+- 자동 제외 아님(`devices.android_v2_excluded = false`, 아래 ③)
+- 시험 모드 기기(`android_v2_test`) **또는** 전체 확대 스위치(`ANDROID_V2_ALL_DEVICES`) + v2 지원 앱
+  (`supports_push_heartbeat` — 구버전에 보내면 정상인 날에도 매일 "아직 전하지 못했습니다"가 뜬다, D13)
+
+## ③ 기기별 자동 제외
+v2를 지원한다고 보고했는데 실제로는 콜백이 불리지 않는 기기(GMS가 v1로 바꿔 배달 → 원본 알림이 그대로
+뜬다)는 **매일 정각에 거짓 미전송 안내**를 받는다. 그래서 v2를 보낸 날의 당일 안부가 "v2 콜백이 오늘
+불리지 않았다"(`v2_received=false`)고 말하면 연속 횟수를 올리고, 3일 연속이면 그 기기를 v2 대상에서 뺀다.
+콜백이 불렸으면(전송은 워커가 했더라도) 0으로 되돌린다.
+- ⚠️ **`v2_received`가 없는 안부는 판정하지 않는다**(구버전·iOS·수동 보고). 시험폰 1.3.8+73은 이 필드를
+  보내지 않으므로 이 규칙이 그 기기들을 건드리지 않는다.
+- ⚠️ v2를 보내기 **전에** 도착한 안부(예약시각 전 전송)는 세지 않는다 — 그날 v2 슬롯이 이 안부보다 앞서야 한다.
+- 다시 넣는 방법: FCM 토큰이 바뀌면(재설치) 자동 해제(`routers/device.py`), 또는 관리자 엔드포인트.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from datetime import datetime
+
+import asyncpg
+
+logger = logging.getLogger(__name__)
+
+# 전체 확대 스위치 — **기본 꺼짐**. 꺼져 있으면 시험 모드 기기(`android_v2_test`)에만 보낸다.
+# 프로덕션 확대(체크리스트 Phase C "추가" 첫 항목) 때 켠다. Railway 변수 대신 코드 기본값을 바꾸는 것이
+# 이 저장소 관례다(변수 변경은 재배포를 일으킨다 — scheduler.py ENABLE_ANDROID_V2_TRIGGER 주석).
+ANDROID_V2_ALL_DEVICES = os.getenv("ANDROID_V2_ALL_DEVICES", "false").lower() == "true"
+
+# ③ 연속 몇 번이면 제외하나
+V2_MISS_STREAK_LIMIT = 3
+
+
+def _trigger_enabled() -> bool:
+    # scheduler.py가 이 모듈을 import하므로 순환을 피해 호출 시점에 읽는다.
+    from services.scheduler import ENABLE_ANDROID_V2_TRIGGER
+    return ENABLE_ANDROID_V2_TRIGGER
+
+
+def target_condition_sql(alias: str = "d") -> str:
+    """v2 대상 조건 중 **기기별 플래그 부분**(SQL 조각). 플랫폼·토큰·invite_code는 호출부가 함께 건다.
+
+    `claim_due_devices`(발송)와 `is_active_for`(앱 신호)가 이 문자열을 그대로 쓴다.
+    """
+    if ANDROID_V2_ALL_DEVICES:
+        flags = f"({alias}.android_v2_test = true OR {alias}.supports_push_heartbeat = true)"
+    else:
+        flags = f"{alias}.android_v2_test = true"
+    return f"AND {alias}.android_v2_excluded = false AND {flags}"
+
+
+async def is_active_for(db: asyncpg.Connection, user_id: int, device_id: str) -> bool:
+    """서버가 지금 이 기기에 정각 v2를 보내는 중인가(= 앱의 `android_v2_active`)."""
+    if not _trigger_enabled():
+        return False
+    return bool(await db.fetchval(
+        f"""SELECT EXISTS(
+               SELECT 1 FROM devices d JOIN users u ON u.id = d.user_id
+                WHERE d.user_id = $1 AND d.device_id = $2
+                  AND d.platform = 'android'
+                  AND d.fcm_token IS NOT NULL AND d.fcm_token != ''
+                  AND u.invite_code IS NOT NULL
+                  {target_condition_sql("d")}
+           )""",
+        user_id, device_id,
+    ))
+
+
+async def record_v2_outcome(
+    db: asyncpg.Connection,
+    *,
+    device_id: str,
+    v2_received: bool | None,
+    local_midnight: datetime,
+    now: datetime,
+) -> None:
+    """당일 안부 1건으로 ③ 연속 횟수를 갱신한다. 실패해도 호출부(heartbeat)를 막지 않는다.
+
+    호출부 조건: 당일 안부(`is_todays_report`)이고 수동 보고가 아니며 새로 기록된 행(중복 아님).
+    """
+    if v2_received is None:
+        return  # 판정 불가 — 구버전·iOS
+    try:
+        if v2_received:
+            await db.execute(
+                "UPDATE devices SET android_v2_miss_streak = 0 "
+                "WHERE device_id = $1 AND android_v2_miss_streak != 0",
+                device_id,
+            )
+            return
+        # 오늘 v2를 이 안부보다 **먼저** 보낸 경우에만 센다(슬롯은 FCM 수락 뒤에도 남는 선점 표시).
+        row = await db.fetchrow(
+            """UPDATE devices SET
+                   android_v2_miss_streak = android_v2_miss_streak + 1,
+                   android_v2_excluded = android_v2_excluded OR (android_v2_miss_streak + 1 >= $4)
+                WHERE device_id = $1
+                  AND android_v2_trigger_slot >= $2
+                  AND android_v2_trigger_slot <= $3
+            RETURNING android_v2_miss_streak, android_v2_excluded""",
+            device_id, local_midnight, now, V2_MISS_STREAK_LIMIT,
+        )
+        if row is None:
+            return
+        if row["android_v2_excluded"] and row["android_v2_miss_streak"] == V2_MISS_STREAK_LIMIT:
+            logger.warning(
+                f"[Android v2] 자동 제외 — device={device_id[:8]} v2 콜백 {V2_MISS_STREAK_LIMIT}일 연속 미수신"
+            )
+        else:
+            logger.info(
+                f"[Android v2] 콜백 미수신 — device={device_id[:8]} streak={row['android_v2_miss_streak']}"
+            )
+    except Exception as e:  # noqa: BLE001 — 판정 실패가 안부 수신을 깨면 안 된다
+        logger.warning(f"[Android v2] 연속 미수신 갱신 실패 device={device_id[:8]}: {e}")

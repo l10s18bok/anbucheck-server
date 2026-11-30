@@ -93,6 +93,7 @@ async def claim_due_devices(
     need_push_heartbeat: bool = False,
     only_android_v2_test: bool = False,
     exclude_android_v2_test: bool = False,
+    android_v2_targets: bool = False,
 ) -> list[asyncpg.Record]:
     """발화 시각이 지났고(창 안이며) 오늘 안부가 없고 아직 선점되지 않은 기기를 **선점해** 돌려준다.
 
@@ -120,6 +121,10 @@ async def claim_due_devices(
         extra.append("AND d.android_v2_test = true")
     if exclude_android_v2_test:
         extra.append("AND d.android_v2_test = false")
+    # 정각 v2 잡의 대상 — 앱에 주는 `android_v2_active`와 **같은 조건 문자열**(services/android_v2.py)
+    if android_v2_targets:
+        from services.android_v2 import target_condition_sql
+        extra.append(target_condition_sql("d"))
     extra_sql = "\n                    ".join(extra)
 
     sql = f"""

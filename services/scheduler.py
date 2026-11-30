@@ -726,9 +726,10 @@ async def job_early_safety_net() -> None:
 # `ENABLE_ANDROID_V2_TRIGGER=false` 또는 이 기본값을 되돌린다. 켜져 있어도 **시험 모드 기기
 # (`android_v2_test`)에만** 보낸다(시험 단계). Railway 변수 대신 코드 기본값을 바꾼 이유: 변수 변경은
 # 재배포를 일으키는데 Aside로 배포·재시작을 하지 않는 것이 이 저장소 규칙이다(.ref/ASIDE-OPS.md §1).
-# 프로덕션 확대 때는 대상 조건을 `supports_push_heartbeat`로 바꾼다(체크리스트 Phase C) —
+# 프로덕션 확대는 services/android_v2.py의 `ANDROID_V2_ALL_DEVICES`로 한다(대상 = `supports_push_heartbeat`) —
 # 그 플래그 없이 구버전 앱에 보내면 원본 알림이 그대로 떠 **정상인 날에도 매일 정각에
-# "아직 전하지 못했습니다"**가 된다.
+# "아직 전하지 못했습니다"**가 된다. 이 스위치를 끄면 앱이 받는 `android_v2_active`도 false가 된다
+# (다음 안부 응답부터 알람·one-off가 정각으로 돌아간다 — 체크리스트 Phase C ①).
 ENABLE_ANDROID_V2_TRIGGER = os.getenv("ENABLE_ANDROID_V2_TRIGGER", "true").lower() == "true"
 ANDROID_V2_TRIGGER_WINDOW_MIN = 30
 
@@ -762,7 +763,9 @@ async def job_android_v2_trigger() -> None:
             limit=PUSH_JOB_BATCH,
             platform="android",
             need_fcm_token=True,
-            only_android_v2_test=True,  # 시험 단계 — 프로덕션 확대 시 need_push_heartbeat=True로
+            # 대상 조건은 services/android_v2.py 한 곳 — 앱의 `android_v2_active`와 같은 판정이다.
+            # 시험 모드 기기, 또는 전체 확대 스위치(ANDROID_V2_ALL_DEVICES) + v2 지원 앱. 자동 제외 기기는 빠진다.
+            android_v2_targets=True,
         )
     if not targets:
         return
@@ -800,6 +803,11 @@ async def job_android_v2_trigger() -> None:
     )
 
 
+def _android_v2_all_devices() -> bool:
+    from services.android_v2 import ANDROID_V2_ALL_DEVICES
+    return ANDROID_V2_ALL_DEVICES
+
+
 def setup_scheduler() -> AsyncIOScheduler:
     # 잡 실행 예외를 단일 리스너로 포착해 Discord 알림으로 보낸다(매 분 도는 미수신
     # 체크가 조용히 죽는 것을 방지). 7개 잡 전부 이 리스너 하나로 커버된다.
@@ -819,8 +827,9 @@ def setup_scheduler() -> AsyncIOScheduler:
     logger.info("스케줄러 등록: Android 조기 미전송 알림 — 매 분 정각 실행(예약시각 +60m 미전송 대상)")
     scheduler.add_job(_singleton(LOCK_ANDROID_V2_TRIGGER)(job_android_v2_trigger), CronTrigger(second=0), id="android_v2_trigger", replace_existing=True)
     logger.info(
-        "스케줄러 등록: Android FCM v2 정각 트리거 — 매 분 정각 실행(%s, 시험 모드 기기만)",
+        "스케줄러 등록: Android FCM v2 정각 트리거 — 매 분 정각 실행(%s, 대상 %s)",
         "켜짐" if ENABLE_ANDROID_V2_TRIGGER else "꺼짐",
+        "v2 지원 전 기기" if _android_v2_all_devices() else "시험 모드 기기만",
     )
     scheduler.add_job(_singleton(LOCK_CLEANUP_NOTI)(job_cleanup_notifications), CronTrigger(hour=0, minute=0, timezone="Asia/Seoul"), id="cleanup_noti", replace_existing=True)
     logger.info("스케줄러 등록: 알림 자정 정리 — 매일 00:00 KST")

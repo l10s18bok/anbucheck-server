@@ -4,6 +4,7 @@
 
 - `POST /api/v1/admin/android-v2-trigger` — 시각·미수신 조건 없이 v2 트리거 1건을 **지정 기기 하나**에 즉시 발사
 - `POST /api/v1/admin/android-v2-test-mode` — 기기별 실기기 시험 모드(`devices.android_v2_test`) 켜기/끄기
+- `POST /api/v1/admin/android-v2-exclude` — 기기별 자동 제외(③, `devices.android_v2_excluded`) 직접 설정·해제
 
 ⚠️ **대상은 항상 기기 하나다.** `device_id`는 필수이고 접두어 8자 이상이며, 일치하는 Android 기기가
 정확히 1대가 아니면 거부한다. 진단 푸시를 실사용자에게 오발송한 사고가 두 번 있었다
@@ -38,6 +39,7 @@ async def _resolve_one_android_device(db: asyncpg.Connection, device_id: str) ->
     rows = await db.fetch(
         """SELECT d.id, d.device_id, d.fcm_token, d.locale, d.timezone, d.heartbeat_hour,
                   d.heartbeat_minute, d.last_seen, d.supports_push_heartbeat, d.android_v2_test,
+                  d.android_v2_excluded, d.android_v2_miss_streak, d.user_id,
                   u.role, u.invite_code IS NOT NULL AS has_invite_code
              FROM devices d JOIN users u ON u.id = d.user_id
             WHERE d.platform = 'android' AND d.device_id LIKE $1 || '%'
@@ -69,6 +71,8 @@ def _state(r: asyncpg.Record) -> dict:
         "last_seen": r["last_seen"].isoformat() if r["last_seen"] else None,
         "supports_push_heartbeat": r["supports_push_heartbeat"],
         "android_v2_test": r["android_v2_test"],
+        "android_v2_excluded": r["android_v2_excluded"],
+        "android_v2_miss_streak": r["android_v2_miss_streak"],
         "has_fcm_token": r["fcm_token"] is not None,
     }
 
@@ -111,3 +115,28 @@ async def android_v2_test_mode(
     logger.info(f"[admin v2 test-mode] device={r['device_id'][:8]} enabled={enabled}")
     r2 = await _resolve_one_android_device(db, device_id)
     return {"device": _state(r2), "note": "앱은 다음 /devices/me 조회(앱 실행·대시보드 진입) 때 반영한다"}
+
+
+@router.post("/admin/android-v2-exclude")
+async def android_v2_exclude(
+    device_id: str = Query(..., description=_DEVICE_ID_DESC),
+    excluded: bool = Query(..., description="true면 v2 대상에서 제외(앱은 다음 안부 응답부터 정각 동작), false면 해제 + 연속 횟수 0"),
+    _: None = Depends(_verify_admin),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    """③ 자동 제외를 손으로 걸거나 푼다 — 시험(체크리스트 Phase C 시험 (c)(d))과 오판 복구용."""
+    from services.android_v2 import is_active_for
+
+    r = await _resolve_one_android_device(db, device_id)
+    # updated_at은 건드리지 않는다 — /devices/me가 updated_at 순으로 기기를 고른다.
+    await db.execute(
+        "UPDATE devices SET android_v2_excluded = $1, "
+        "android_v2_miss_streak = CASE WHEN $1 THEN android_v2_miss_streak ELSE 0 END WHERE id = $2",
+        excluded, r["id"],
+    )
+    logger.info(f"[admin v2 exclude] device={r['device_id'][:8]} excluded={excluded}")
+    r2 = await _resolve_one_android_device(db, device_id)
+    return {
+        "device": _state(r2),
+        "android_v2_active": await is_active_for(db, r2["user_id"], r2["device_id"]),
+    }
