@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from tests.test_schedule_claim_pg import UTC, TEST_URL, _payload, add_device, claim, run
+from tests.test_schedule_claim_pg import NOW, UTC, TEST_URL, _payload, add_device, claim, run
 
 pytestmark = pytest.mark.skipif(not TEST_URL, reason="TEST_DATABASE_URL 미설정")
 
@@ -18,8 +18,13 @@ async def _dev_id(db, uid):
     return await db.fetchval("SELECT device_id FROM devices WHERE user_id=$1", uid)
 
 
-async def _v2_claim(db):
+async def _v2_claim(db, now=None):
+    """운영 잡과 같은 오프셋(+10분)·창(20분)으로 선점한다. 기본 now = 예약시각(18:00 KST = NOW) + 10분."""
+    from services.schedule_claim import OFFSET_ANDROID_V2_TRIGGER
+    from services.scheduler import ANDROID_V2_TRIGGER_WINDOW_MIN
     return await claim(db, slot="android_v2_trigger_slot", platform="android",
+                       offset=OFFSET_ANDROID_V2_TRIGGER, window=ANDROID_V2_TRIGGER_WINDOW_MIN,
+                       now=now or NOW + timedelta(minutes=OFFSET_ANDROID_V2_TRIGGER),
                        need_fcm_token=True, android_v2_targets=True)
 
 
@@ -32,7 +37,7 @@ def _set_flags(monkeypatch, *, enabled=True, all_devices=False):
 
 @pytest.mark.parametrize("all_devices", [False, True])
 def test_send_targets_and_app_signal_are_the_same_set(monkeypatch, all_devices):
-    """정각 v2 잡이 고르는 기기 == 앱에 android_v2_active=true를 주는 기기. 어긋나면 +5분 지연·충돌이 생긴다."""
+    """v2 잡이 고르는 기기 == 응답의 android_v2_active=true인 기기(진단 값이 실제 발송과 같아야 한다)."""
     _set_flags(monkeypatch, all_devices=all_devices)
 
     async def body(database):
@@ -57,6 +62,35 @@ def test_send_targets_and_app_signal_are_the_same_set(monkeypatch, all_devices):
                             (exc_uid, exc_pk), (grd_uid, grd_pk), (ios_uid, ios_pk)]:
                 active[pk] = await is_active_for(db, uid, await _dev_id(db, uid))
             assert sorted(pk for pk, a in active.items() if a) == expected
+    run(body)
+
+
+def test_v2_is_a_rescue_from_plus_10_to_plus_30_minutes(monkeypatch):
+    """v2는 예약시각 +10분부터 +30분 전까지, **그때까지 안부가 없는 기기에만** 간다(2026-11-30 결정).
+
+    알람·워커가 정각에 보낸 기기는 선점 조건(last_seen)에서 빠진다 — v2 발송량이 "못 보낸 기기"로 줄어드는 근거.
+    """
+    _set_flags(monkeypatch)
+
+    async def body(database):
+        async with database.get_pool().acquire() as db:
+            _, waiting = await add_device(db, platform="android", push_hb=True)
+            _, sent = await add_device(db, platform="android", push_hb=True,
+                                       last_seen=NOW + timedelta(minutes=2))  # 정각 알람이 18:02에 보냄
+            _, late = await add_device(db, platform="android", push_hb=True)
+            await db.execute("UPDATE devices SET android_v2_test = true WHERE id = ANY($1::int[])",
+                             [waiting, sent, late])
+
+            assert await _v2_claim(db, now=NOW) == []                          # 정각: 아직 아니다
+            assert await _v2_claim(db, now=NOW + timedelta(minutes=9, seconds=59)) == []
+            got = [r["dev_pk"] for r in await _v2_claim(db, now=NOW + timedelta(minutes=10))]
+            assert sorted(got) == sorted([waiting, late])                      # 보낸 기기는 빠진다
+            assert await _v2_claim(db, now=NOW + timedelta(minutes=11)) == []  # 같은 슬롯은 한 번만
+
+            await db.execute("UPDATE devices SET android_v2_trigger_slot = NULL WHERE id = $1", late)
+            assert await _v2_claim(db, now=NOW + timedelta(minutes=30)) == []  # +30분이면 창이 닫혔다
+            got = [r["dev_pk"] for r in await _v2_claim(db, now=NOW + timedelta(minutes=29, seconds=59))]
+            assert got == [late]
     run(body)
 
 

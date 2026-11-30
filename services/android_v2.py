@@ -1,31 +1,34 @@
-"""Android FCM v2 정각 트리거 — **"이 기기에 v2를 보내는가"의 단일 판정** + 기기별 자동 제외.
+"""Android FCM v2 구제 트리거 — **"이 기기에 v2를 보내는가"의 단일 판정** + 기기별 자동 제외.
 
-앱 저장소 `.ref/Android-FCM-v2-정시트리거-체크리스트.md` Phase C 「되돌림 장치」 ①·③.
+앱 저장소 `.ref/Android-FCM-v2-정시트리거-체크리스트.md` Phase C.
 
-## 왜 판정을 한 곳에 두나
-같은 조건을 두 곳이 쓴다.
-- 정각 v2 잡(`job_android_v2_trigger`)의 **발송 대상**
-- heartbeat 응답·`/devices/me`의 **`android_v2_active`** — 앱은 이 값이 true일 때만 알람·one-off를
-  예약시각 +5분으로 미룬다(v2가 정각에 보내고, 실패한 날만 +5분에 백업)
+## v2는 "구제"다 (2026-11-30 결정)
+앱의 알람·워커는 **정각**에 먼저 보낸다. v2 잡(`job_android_v2_trigger`)은 예약시각 **+10분**에, 그때까지
+안부가 없는 기기에만 보낸다. 예전에는 v2를 정각에 보내고 앱이 알람·워커를 +5분으로 미뤘는데, 그러려면 서버와
+앱이 "이 기기에 v2가 가는가"를 매일 맞춰야 했다(`android_v2_active` 신호·앱 자체 복귀). 구제 방식에서는 맞출
+것이 없다 — v2가 멈춰도 앱 동작은 그대로다.
 
-둘이 어긋나면 사고가 난다. 발송은 하는데 앱이 모르면 v2와 알람이 같은 순간에 겹치고, 발송을 멈췄는데
-앱이 모르면 그 기기는 매일 안부가 **5분 늦게** 나간다. 그래서 SQL 조건과 스위치를 이 파일 하나에서만 만든다.
+## 판정을 한 곳에 두는 이유
+발송 대상(`claim_due_devices(android_v2_targets=True)`)과 응답의 `android_v2_active`가 같은 조건을 쓴다.
+⚠️ `android_v2_active`는 **이제 어떤 앱도 읽지 않는다**(1.3.8+74부터 미루기 없음, 그 전 시험 빌드는
+`android_v2_test`를 읽는다). 진단용으로만 남아 있다 — 지울 때는 PRD §4.6 표도 함께 고친다.
 
 ## 판정 (모두 참이어야 v2 대상)
-- 서버 스위치 `ENABLE_ANDROID_V2_TRIGGER`(scheduler.py — 끄면 전 기기가 다음 응답부터 정각 복귀)
+- 서버 스위치 `ENABLE_ANDROID_V2_TRIGGER`(scheduler.py — 끄면 v2 발송이 멈출 뿐 앱 동작은 그대로)
 - Android · FCM 토큰 있음 · 대상자 기능 사용 중(`users.invite_code`)
 - 자동 제외 아님(`devices.android_v2_excluded = false`, 아래 ③)
 - 시험 모드 기기(`android_v2_test`) **또는** 전체 확대 스위치(`ANDROID_V2_ALL_DEVICES`) + v2 지원 앱
-  (`supports_push_heartbeat` — 구버전에 보내면 정상인 날에도 매일 "아직 전하지 못했습니다"가 뜬다, D13)
+  (`supports_push_heartbeat` — 구버전에는 v2 콜백이 없어 원본 알림만 뜬다, D13)
 
 ## ③ 기기별 자동 제외
 v2를 지원한다고 보고했는데 실제로는 콜백이 불리지 않는 기기(GMS가 v1로 바꿔 배달 → 원본 알림이 그대로
-뜬다)는 **매일 정각에 거짓 미전송 안내**를 받는다. 그래서 v2를 보낸 날의 당일 안부가 "v2 콜백이 오늘
+뜬다)는 v2로 구제되지 않고 원본 알림만 받는다. 그래서 v2를 보낸 날의 당일 안부가 "v2 콜백이 오늘
 불리지 않았다"(`v2_received=false`)고 말하면 연속 횟수를 올리고, 3일 연속이면 그 기기를 v2 대상에서 뺀다.
 콜백이 불렸으면(전송은 워커가 했더라도) 0으로 되돌린다.
 - ⚠️ **`v2_received`가 없는 안부는 판정하지 않는다**(구버전·iOS·수동 보고). 시험폰 1.3.8+73은 이 필드를
   보내지 않으므로 이 규칙이 그 기기들을 건드리지 않는다.
-- ⚠️ v2를 보내기 **전에** 도착한 안부(예약시각 전 전송)는 세지 않는다 — 그날 v2 슬롯이 이 안부보다 앞서야 한다.
+- ⚠️ v2를 보내기 **전에** 도착한 안부(정각 알람·워커가 보낸 대부분의 안부)는 세지 않는다 — 그날 v2 슬롯
+  (+10분 발송 때 찍힌다)이 이 안부보다 앞서야 한다. 그런 기기는 애초에 v2를 받지 않는다.
 - 다시 넣는 방법: FCM 토큰이 바뀌면(재설치) 자동 해제(`routers/device.py`), 또는 관리자 엔드포인트.
 """
 from __future__ import annotations
@@ -66,7 +69,7 @@ def target_condition_sql(alias: str = "d") -> str:
 
 
 async def is_active_for(db: asyncpg.Connection, user_id: int, device_id: str) -> bool:
-    """서버가 지금 이 기기에 정각 v2를 보내는 중인가(= 앱의 `android_v2_active`)."""
+    """서버가 지금 이 기기를 v2 대상으로 보는가(= 응답의 `android_v2_active`, 진단용)."""
     if not _trigger_enabled():
         return False
     return bool(await db.fetchval(

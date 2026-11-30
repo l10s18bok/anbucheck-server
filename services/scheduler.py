@@ -701,9 +701,8 @@ async def job_early_safety_net() -> None:
             limit=PUSH_JOB_BATCH,
             platform="android",
             need_fcm_token=True,
-            # FCM v2 실기기 시험 모드(T3) — 이 푸시의 20초 임시 허용이 막힌 작업을 풀어 v2 실패일에도
-            # 안부가 나가 시험 결과가 흐려진다. 시험 기기는 정각 v2 + +2h만 받는다. 시험 종료 시 제거.
-            exclude_android_v2_test=True,
+            # v2 기기도 받는다(2026-11-30) — +10분 v2로도 못 보낸 기기의 다음 구제 단계다. 예전 시험 기간에는
+            # 시험 기기를 뺐다(이 푸시의 임시 허용이 v2 실패일 결과를 흐려서). 이제 시험 기기도 운영과 같다.
         )
     if not targets:
         return
@@ -719,7 +718,7 @@ async def job_early_safety_net() -> None:
 
 
 # ─────────────────────────────────────────────────────────────
-# 2-d. Android 예약시각 정각 FCM v2 트리거 (매 1분)
+# 2-d. Android FCM v2 구제 트리거 (매 1분 / 예약시각 +10m, 미전송 대상)
 # ─────────────────────────────────────────────────────────────
 
 # ⚠️ 킬 스위치 — **기본 켜짐**(2026-11-28 실기기 S3 시작, 사용자 요청). 끄려면 Railway 변수
@@ -731,18 +730,23 @@ async def job_early_safety_net() -> None:
 # "아직 전하지 못했습니다"**가 된다. 이 스위치를 끄면 앱이 받는 `android_v2_active`도 false가 된다
 # (다음 안부 응답부터 알람·one-off가 정각으로 돌아간다 — 체크리스트 Phase C ①).
 ENABLE_ANDROID_V2_TRIGGER = os.getenv("ENABLE_ANDROID_V2_TRIGGER", "true").lower() == "true"
-ANDROID_V2_TRIGGER_WINDOW_MIN = 30
+# 창: 예약시각 +10분 ~ +30분(오프셋은 schedule_claim.OFFSET_ANDROID_V2_TRIGGER). +60분 미전송 알림보다 먼저 끝난다.
+ANDROID_V2_TRIGGER_WINDOW_MIN = 20
 
 
 async def job_android_v2_trigger() -> None:
-    """Android 대상자 기기로 **예약시각 정각**에 FCM v2(AndroidConfigV2 RemoteNotification) 트리거.
+    """Android 대상자 기기로 **예약시각 +10분**에, 그때까지 안부가 없으면 FCM v2(AndroidConfigV2 RemoteNotification) 트리거.
+
+    ⚠️ **정각이 아니다**(2026-11-30 결정). 앱의 알람·워커가 정각에 먼저 보내고, 이 잡은 +10분까지 못 보낸
+    기기(백그라운드 차단·딥 Doze)만 구제한다. 보낸 기기는 선점 조건(`last_seen < 로컬자정`)에서 빠지므로
+    v2 발송량이 "그 시각 전체"가 아니라 "못 보낸 기기"로 줄고, 앱과 시각을 맞추는 장치가 필요 없다.
 
     앱(Kotlin `AnbuMessagingService`)이 GMS 콜백에서 20초 안에 안부를 직접 보낸다 — iOS 트리거
     (`job_ios_heartbeat_trigger`)와 같은 구조. 앱 자체 예약(알람·WorkManager)은 백그라운드 차단
     (`RUN_ANY_IN_BACKGROUND: ignore`)에 함께 막히지만, 이 푸시는 Google Play 서비스가 앱을 깨운다
     (에뮬레이터에서 차단·딥 Doze·강제 중지 상태 모두 전송 확인, 2026-11-28).
 
-    - 창 + 슬롯 선점은 iOS 잡과 같다 — tick을 놓쳐도 +30분 안에 보내고, FCM이 **수락하지 않은**
+    - 창 + 슬롯 선점은 iOS 잡과 같다 — tick을 놓쳐도 +30분까지 보내고, FCM이 **수락하지 않은**
       건만 다음 tick에 다시 시도한다(수락된 푸시는 같은 슬롯에서 다시 보내지 않는다).
     - `fire_date`는 기기 로컬 날짜 — 앱이 자정 넘긴 어제 트리거를 걸러낸다.
     - 앱 저장소 `.ref/Android-FCM-v2-정시트리거-체크리스트.md`.
@@ -827,7 +831,7 @@ def setup_scheduler() -> AsyncIOScheduler:
     logger.info("스케줄러 등록: Android 조기 미전송 알림 — 매 분 정각 실행(예약시각 +60m 미전송 대상)")
     scheduler.add_job(_singleton(LOCK_ANDROID_V2_TRIGGER)(job_android_v2_trigger), CronTrigger(second=0), id="android_v2_trigger", replace_existing=True)
     logger.info(
-        "스케줄러 등록: Android FCM v2 정각 트리거 — 매 분 정각 실행(%s, 대상 %s)",
+        "스케줄러 등록: Android FCM v2 구제 트리거 — 매 분 정각 실행(예약시각 +10m 미전송 대상, %s, 대상 %s)",
         "켜짐" if ENABLE_ANDROID_V2_TRIGGER else "꺼짐",
         "v2 지원 전 기기" if _android_v2_all_devices() else "시험 모드 기기만",
     )

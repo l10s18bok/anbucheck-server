@@ -3,6 +3,7 @@ import contextvars
 import json
 import logging
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Awaitable, Callable, Optional
@@ -368,19 +369,42 @@ async def push_heartbeat_trigger(fcm_token: str, locale: str = "ko_KR", collapse
 
 
 
+# v2 REST 세션 — 프로세스당 하나(스레드풀이 공유). 처음 쓸 때 만든다.
+_V2_SESSION = None
+_V2_SESSION_LOCK = threading.Lock()
+
+
+def _v2_session():
+    """인증 토큰을 **만료 전까지 재사용**하고 연결을 **계속 유지**하는 세션.
+
+    ⚠️ 예전에는 건마다 `credential.get_access_token()`(firebase-admin 6.6 — 부를 때마다 토큰을 **새로
+    발급**받는다)과 `requests.post`(매번 새 TLS 연결)를 썼다. v2 1건이 구글 왕복 2~3번이 되어, 발송이 몰리는
+    시각에 CPU를 먹고 토큰 서버 거절(→ 실패 → 다음 tick 재발송)로 번질 수 있었다. `AuthorizedSession`은
+    토큰이 유효하면 그대로 쓰고(만료 직전·401일 때만 갱신), 연결 풀 크기는 FCM 스레드 수에 맞춘다.
+    """
+    global _V2_SESSION
+    if _V2_SESSION is not None:
+        return _V2_SESSION
+    with _V2_SESSION_LOCK:
+        if _V2_SESSION is None:
+            import requests
+            from google.auth.transport.requests import AuthorizedSession
+
+            session = AuthorizedSession(_firebase_app.credential.get_credential())
+            adapter = requests.adapters.HTTPAdapter(pool_connections=1, pool_maxsize=_FCM_THREADS)
+            session.mount("https://", adapter)
+            _V2_SESSION = session
+    return _V2_SESSION
+
+
 def _send_android_v2_blocking(message: dict) -> tuple[int, str]:
     """HTTP v1 REST로 `android_v2` 메시지 1건 발송(블로킹 — 스레드에서 돈다).
 
     ⚠️ firebase-admin(6.6)은 `android_v2`를 모른다(Python SDK PR #968 미병합, 2026-11-28).
-    이미 초기화된 앱의 서비스 계정 자격 증명으로 OAuth 토큰을 받아 REST를 직접 부른다.
+    이미 초기화된 앱의 서비스 계정 자격 증명으로 REST를 직접 부른다(토큰·연결 재사용은 [_v2_session]).
     """
-    import requests
-
-    cred = _firebase_app.credential
-    token = cred.get_access_token().access_token
-    resp = requests.post(
+    resp = _v2_session().post(
         f"https://fcm.googleapis.com/v1/projects/{_firebase_app.project_id}/messages:send",
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         json={"message": message},
         timeout=_FCM_HTTP_TIMEOUT,
     )
@@ -393,7 +417,7 @@ async def push_android_v2_trigger(
     fire_date: str | None = None,
     ttl_seconds: int = 7200,
 ) -> bool:
-    """Android 대상자 기기로 보내는 **예약시각 정각 v2 트리거**(FCM AndroidConfigV2).
+    """Android 대상자 기기로 보내는 **v2 구제 트리거**(예약시각 +10분, 미전송 기기만 — FCM AndroidConfigV2).
 
     `remote_notification.mutable_content=true`라 GMS가 앱의 `onNotificationReceived()`를
     부르고, 앱(Kotlin `AnbuMessagingService`)이 **Flutter 엔진 없이** 20초 안에 안부를 보낸 뒤

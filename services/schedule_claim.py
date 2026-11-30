@@ -50,7 +50,7 @@ import asyncpg
 SLOT_IOS_TRIGGER = "ios_trigger_slot"
 SLOT_EARLY_NET = "early_net_slot"
 SLOT_MISSED_CHECK = "missed_check_slot"
-# Android FCM v2 정각 트리거(앱 저장소 .ref/Android-FCM-v2-정시트리거-체크리스트.md)
+# Android FCM v2 구제 트리거(앱 저장소 .ref/Android-FCM-v2-정시트리거-체크리스트.md)
 SLOT_ANDROID_V2_TRIGGER = "android_v2_trigger_slot"
 SLOT_COLUMNS = (SLOT_IOS_TRIGGER, SLOT_EARLY_NET, SLOT_MISSED_CHECK, SLOT_ANDROID_V2_TRIGGER)
 
@@ -58,7 +58,10 @@ SLOT_COLUMNS = (SLOT_IOS_TRIGGER, SLOT_EARLY_NET, SLOT_MISSED_CHECK, SLOT_ANDROI
 OFFSET_IOS_TRIGGER = 0
 OFFSET_EARLY_NET = 60
 OFFSET_MISSED_CHECK = 120
-OFFSET_ANDROID_V2_TRIGGER = 0
+# ⚠️ v2는 정각이 아니라 **+10분**이다(2026-11-30 결정). 앱의 알람·워커가 정각에 먼저 보내고, v2는 그때까지
+# 안부가 없는 기기(백그라운드 차단·딥 Doze)만 구제한다 — 보낸 기기는 선점 조건(last_seen)에서 자연히 빠진다.
+# 그래서 v2 발송량이 "그 시각 전체"가 아니라 "+10분까지 못 보낸 기기"로 줄고, 앱과 시각을 맞출 필요도 없다.
+OFFSET_ANDROID_V2_TRIGGER = 10
 
 
 def fire_time_sql(now_param: str, offset_expr: str, device_alias: str = "d", tz_expr: str = "zz.tz") -> str:
