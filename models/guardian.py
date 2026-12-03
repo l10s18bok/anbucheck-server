@@ -38,6 +38,10 @@ class SubjectOut(BaseModel):
     # 걸음수 날짜를 나눈 대상자 시간대의 지금 UTC 시차(분). 보호자 앱이 자기 시차와 다르면
     # 차트 라벨에 '현지 기준'을 붙인다. 구버전 앱은 이 필드를 무시한다.
     utc_offset_minutes: Optional[int] = None
+    # 대상자의 걸음수 공개 여부(users.share_steps). false면 보호자 앱이 그래프·걸음수 알림 카드를 숨기고
+    # 활동량 라벨+애니메이션만 그린다. ⚠️ weekly_steps는 그대로 싣는다(라벨 계산·다시 켰을 때 표시용) —
+    # 표시만 바꾸는 기능이다. 구버전 보호자 앱은 이 필드를 무시해 그래프를 계속 그린다(사용자 결정, 2026-12-03).
+    share_steps: bool = True
 
 
 class SubjectLinkOut(BaseModel):

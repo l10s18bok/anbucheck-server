@@ -143,7 +143,9 @@ async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict)
 
     # 기기 정보 조회
     device = await db.fetchrow(
-        "SELECT id, suspicious_count, heartbeat_hour, heartbeat_minute, last_seen, last_steps, timezone FROM devices WHERE user_id = $1 AND device_id = $2",
+        "SELECT d.id, d.suspicious_count, d.heartbeat_hour, d.heartbeat_minute, d.last_seen, d.last_steps, d.timezone, "
+        "u.share_steps, u.created_at AS user_created_at FROM devices d JOIN users u ON u.id = d.user_id "
+        "WHERE d.user_id = $1 AND d.device_id = $2",
         user_id, device_id,
     )
 
@@ -211,6 +213,10 @@ async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict)
             }
 
     steps_delta = payload.get("steps_delta")
+    # 보호자 **Push 본문**에 실을 걸음수 — 대상자가 걸음수 비공개(users.share_steps=false)면 None으로
+    # 넘겨 정형 문구("정상 수신")로 폴백한다. 저장(heartbeat_logs)·suspicious 판정·steps 알림 카드
+    # 저장은 steps_delta 그대로다(표시만 바꾸는 기능 — 카드는 보호자 앱이 숨기고, 다시 켜면 보인다).
+    push_steps = steps_delta if device["share_steps"] else None
 
     # ── 이 heartbeat가 "오늘의 안부 확인"인가, "지난 기록 보정"인가 ──
     #
@@ -499,9 +505,18 @@ async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict)
             # 같은 날 안부라면 보호자에게 가장 구체적인 안심 신호가 걸음수이고, 아래에서 auto_report가
             # 생략되므로 이 푸시가 그날 걸음수가 담길 유일한 푸시다. 회복 전송(걸음수 없음)과
             # 지난 기록 보정(어제 걸음수)은 여기로 오지 않거나 steps가 None이다.
+            # 걸음수 비공개 대상자는 걸음수 대신 **활동량 등급**("활동량: 활동적")을 본문 뒤에 붙인다 —
+            # 보호자 카드와 같은 7일 평균 규칙(services/activity_level.py). 걸음수를 싣는 조건과 같게
+            # 오늘의 정시 전송 + 걸음수 > 0일 때만 조회한다(공개 대상자·회복·0보·권한 거부는 조회 0회).
+            activity = None
+            if (not device["share_steps"]) and is_todays_report and steps_delta is not None and steps_delta > 0:
+                activity = await _activity_tier_for_push(
+                    db, device_id, device_tz_name, device["user_created_at"],
+                )
             resolved_levels = await alert_service.resolve_active_alerts(
                 db, user_id, include_emergency=True,
-                steps=steps_delta if is_todays_report else None,
+                steps=push_steps if is_todays_report else None,
+                activity=activity,
             )
             # caution/warning/urgent가 해소되면 alert_service가 이미 "정상 복귀"(alert_resolved)
             # Push를 발송한다. 그 위에 auto_report까지 보내면 "정상 복귀" + "오늘 안부 확인 완료"
@@ -512,11 +527,14 @@ async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict)
             # 보내는 살아있음 신호다. 경고 해소는 하되 "오늘 안부 확인 완료"는 보내지
             # 않는다. 보내면 몇 시간 뒤 정시 전송에서 같은 알림이 한 번 더 나간다.
             if not serious_resolved and is_todays_report:
-                await _send_auto_report_to_guardians(db, user_id, steps_delta)
+                await _send_auto_report_to_guardians(db, user_id, push_steps, activity=activity)
 
         # 활동 감지 알림 — 자동 heartbeat + 당일 첫 수신 + steps_delta > 0일 때만.
         # 수동 보고는 "수동 안부 확인" 알림이 이미 있으므로 steps 알림 중복 생략.
         # 하루 여러 번 전송 시 동일 걸음수가 여러 번 뜨는 UX 문제를 차단한다.
+        # ⚠️ 걸음수 비공개(share_steps=false)여도 **저장한다** — 위 Push만 걸음수를 빼는 의도된 예외다.
+        # 보호자 앱이 비공개 대상자의 steps 카드를 숨기고, 다시 공개하면 지난 카드도 보인다(2026-12-03 결정).
+        # "Push 가드와 문자 그대로 같아야 한다"는 규칙은 공개 대상자에 대한 것이다 — 여기에 share_steps를 넣지 말 것.
         if not manual and is_todays_report and is_first_today and steps_delta is not None and steps_delta > 0:
             await _save_steps_info_notification(db, user_id, steps_delta)
     else:
@@ -625,10 +643,32 @@ async def _send_battery_low_to_guardians(db: asyncpg.Connection, user_id: int) -
     )
 
 
+async def _activity_tier_for_push(
+    db: asyncpg.Connection, device_id: str, tz_name: str | None, user_created_at,
+) -> str | None:
+    """걸음수 비공개 대상자의 Push용 활동량 등급. 실패하면 None(라벨 없이 기존 문구) — 안부 처리를 막지 않는다.
+
+    `/subjects`의 weekly_steps와 **같은 함수·같은 7일**로 계산해 보호자 카드 라벨과 같은 값이 나온다.
+    오늘 기록은 이 시점에 이미 heartbeat_logs에 들어가 있다(INSERT 뒤에 호출된다).
+    """
+    from services.activity_level import activity_tier
+    from services.subject_service import get_step_history
+    try:
+        steps = await get_step_history(
+            db, device_id=device_id, tz_name=tz_name or "Asia/Seoul",
+            user_created_at=user_created_at, days=7,
+        )
+        return activity_tier(steps)
+    except Exception as e:
+        logger.warning(f"[activity tier] 계산 실패 — 라벨 없이 발송 device_id={device_id}: {e}")
+        return None
+
+
 async def _send_auto_report_to_guardians(
     db: asyncpg.Connection,
     user_id: int,
     steps_delta: int | None = None,
+    activity: str | None = None,
 ) -> None:
     """정상 상태 자동 안부 확인 — 이벤트 1건 저장 + 보호자별 Push 전송
 
@@ -636,6 +676,9 @@ async def _send_auto_report_to_guardians(
     나가 보호자가 안심할 근거를 더 구체적으로 받는다. 가드(`> 0`)는 push_auto_report
     안에 있고, 아래 _save_steps_info_notification 호출부의 조건과 문자 그대로 같아야
     한다(상세는 push_service.push_auto_report docstring).
+
+    ⚠️ 호출부는 걸음수 비공개 대상자(users.share_steps=false)에게 None을 넘긴다(process_heartbeat의
+    push_steps). 그때는 steps 알림 카드는 저장되는데 Push엔 걸음수가 없다 — 의도된 예외다.
 
     ⚠️ notification_events 저장 본문은 그대로 둔다 — 그 행은 대상자당 1건을 모든
     보호자가 공유하고 앱 알림 목록은 message_key로 자체 번역해 그리므로, 여기에
@@ -653,7 +696,7 @@ async def _send_auto_report_to_guardians(
     )
     await _push_to_guardians(
         db, guardians, "info",
-        lambda token, locale, alias: push_service.push_auto_report(token, user_id, invite_code=invite_code, locale=locale, alias=alias, steps=steps_delta),
+        lambda token, locale, alias: push_service.push_auto_report(token, user_id, invite_code=invite_code, locale=locale, alias=alias, steps=steps_delta, activity=activity),
     )
 
 

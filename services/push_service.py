@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Awaitable, Callable, Optional
 
-from i18n.messages import get_message, get_steps_message
+from i18n.messages import append_activity, get_message, get_steps_message
 from services.alias import clean_alias
 
 logger = logging.getLogger(__name__)
@@ -545,7 +545,7 @@ async def push_urgent_secondary(fcm_token: str, subject_user_id: int, days: int 
     )
 
 
-async def push_resolved(fcm_token: str, subject_user_id: int, sound: Optional[str] = "default", invite_code: str | None = None, locale: str = "ko_KR", alias: str | None = None, steps: int | None = None) -> bool:
+async def push_resolved(fcm_token: str, subject_user_id: int, sound: Optional[str] = "default", invite_code: str | None = None, locale: str = "ko_KR", alias: str | None = None, steps: int | None = None, activity: str | None = None) -> bool:
     """정상 복귀 Push. 본문은 걸음수가 있으면 "오늘 N보를 걸으셨습니다"로 나간다.
 
     제목("✅ 정상 복귀")이 이미 "경고가 풀렸다"를 말하므로, 본문의 "정상적으로 확인되었습니다"는
@@ -568,7 +568,8 @@ async def push_resolved(fcm_token: str, subject_user_id: int, sound: Optional[st
     if steps is not None and steps > 0:
         body = get_steps_message(locale, steps)
     else:
-        body = get_message(locale, "push_resolved_body")
+        # 걸음수 비공개 대상자: 정형 문구 뒤에 "활동량: 활동적"(activity=None이면 정형 문구 그대로)
+        body = append_activity(locale, get_message(locale, "push_resolved_body"), activity)
     return await send_push(
         fcm_token,
         title=get_message(locale, "push_resolved_title"),
@@ -588,7 +589,7 @@ async def push_manual_report(fcm_token: str, subject_user_id: int, sound: Option
     )
 
 
-async def push_auto_report(fcm_token: str, subject_user_id: int, sound: Optional[str] = "default", invite_code: str | None = None, locale: str = "ko_KR", alias: str | None = None, steps: int | None = None) -> bool:
+async def push_auto_report(fcm_token: str, subject_user_id: int, sound: Optional[str] = "default", invite_code: str | None = None, locale: str = "ko_KR", alias: str | None = None, steps: int | None = None, activity: str | None = None) -> bool:
     """정상 상태 자동 안부 확인 Push.
 
     본문은 걸음수가 있으면 "오늘 N보를 걸으셨습니다"로 나간다 — 보호자에게는
@@ -604,6 +605,8 @@ async def push_auto_report(fcm_token: str, subject_user_id: int, sound: Optional
     안심 문구가 된다. 걸음수 권한 거부(None)도 마찬가지다. 두 경우 모두 기존
     정형 문구로 폴백한다. 가드를 두 곳에서 다르게 쓰면 푸시는 걸음수를 말하는데
     앱 알림 목록에는 걸음수 카드가 없는 불일치가 생긴다.
+    (예외: 걸음수 비공개 대상자는 호출부가 steps=None을 넘긴다 — 카드는 저장되고 보호자 앱이 숨긴다.
+    heartbeat_service.process_heartbeat의 push_steps 참조. 이 예외는 가드 불일치 버그가 아니다.)
 
     ⚠️ notification_events에 저장되는 본문은 바꾸지 않는다 — 그 행은 대상자당 1건을
     모든 보호자가 공유하고, 앱 알림 목록은 message_key로 자체 번역해 그린다.
@@ -612,7 +615,8 @@ async def push_auto_report(fcm_token: str, subject_user_id: int, sound: Optional
     if steps is not None and steps > 0:
         body = get_steps_message(locale, steps)
     else:
-        body = get_message(locale, "push_auto_report_body")
+        # 걸음수 비공개 대상자: 정형 문구 뒤에 "활동량: 활동적"(activity=None이면 정형 문구 그대로)
+        body = append_activity(locale, get_message(locale, "push_auto_report_body"), activity)
     return await send_push(
         fcm_token,
         title=get_message(locale, "push_auto_report_title"),

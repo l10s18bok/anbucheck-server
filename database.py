@@ -306,6 +306,18 @@ CREATE TABLE IF NOT EXISTS users (
 ALTER TABLE users ADD COLUMN IF NOT EXISTS max_subjects INTEGER NOT NULL DEFAULT 5
 """)
 
+    # 걸음수 공개 여부 (대상자가 안부 시각 설정 창의 스위치로 정한다, 2026-12-03).
+    # false면 보호자 Push 본문에 걸음수를 싣지 않고, 보호자 앱이 그래프 대신 활동량 라벨+애니메이션을 그린다.
+    # ⚠️ **표시만 바꾼다** — 걸음수 수집·저장·weekly_steps/step-history 응답은 그대로다(활동량 라벨이 걸음수로
+    # 계산되고, 다시 켜면 지난 기간도 보여야 하므로). 서버에서 숫자를 지우는 "개선"을 하지 말 것.
+    # ⚠️ DB 기본값은 **true(공개)로 고정**한다. "신규 대상자 기본 비공개"는 **새 앱이** 가입(register의
+    # share_steps)·G+S 활성화(enable-subject의 share_steps)에 false를 실어 정한다(supports_push_heartbeat와
+    # 같은 클라 주도 방식). DB 기본값을 false로 바꾸면 서버 배포 뒤 **구버전 앱으로 새로 설치한 대상자**가
+    # 스위치 없이 비공개로 묶이고, 심사 데모 대상자(tools/review_demo)도 그래프를 잃는다.
+    await conn.execute(
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS share_steps BOOLEAN NOT NULL DEFAULT true"
+    )
+
     await conn.execute("""
 CREATE TABLE IF NOT EXISTS devices (
     id               SERIAL PRIMARY KEY,

@@ -48,6 +48,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         # notification_events 전용
         "noti_steps_title": "🚶 활동 정보",
         "noti_steps_body": "오늘 {steps}보를 걸으셨습니다.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "활동량",
+        "activity_very_active": "아주 활동적",
+        "activity_active": "활동적",
+        "activity_needs_exercise": "운동 필요",
         "push_emergency_title": "🚨 긴급 도움 요청",
         "push_emergency_body": "보호 대상자가 직접 도움을 요청했습니다. 즉시 확인해 주세요.",
         "push_alert_cleared_title": "✅ 안부 확인 완료",
@@ -85,6 +91,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "noti_steps_title": "🚶 Activity",
         "noti_steps_body": "They walked {steps} steps today.",
         "noti_steps_body_one": "They walked {steps} step today.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "Activity",
+        "activity_very_active": "Very active",
+        "activity_active": "Active",
+        "activity_needs_exercise": "Could move more",
         "push_emergency_title": "🚨 Emergency help request",
         "push_emergency_body": "Your loved one has asked for help. Please check on them right away.",
         "push_alert_cleared_title": "✅ Safety confirmed",
@@ -121,6 +133,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "push_subscription_grace_period_body": "お支払いが完了できなかったため、まもなく安否通知が停止する可能性があります。お支払い方法をご確認ください。",
         "noti_steps_title": "🚶 活動情報",
         "noti_steps_body": "本日の歩数は{steps}歩です。",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "活動量",
+        "activity_very_active": "とても活発",
+        "activity_active": "活発",
+        "activity_needs_exercise": "運動不足ぎみ",
         "push_emergency_title": "🚨 緊急ヘルプ要請",
         "push_emergency_body": "見守られる方がご自身で助けを求めました。至急ご確認ください。",
         "push_alert_cleared_title": "✅ 安否確認済み",
@@ -157,6 +175,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "push_subscription_grace_period_body": "付款未成功，平安通知可能很快会停止。请检查您的付款方式。",
         "noti_steps_title": "🚶 活动信息",
         "noti_steps_body": "今天走了{steps}步。",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "活动量",
+        "activity_very_active": "非常活跃",
+        "activity_active": "活跃",
+        "activity_needs_exercise": "需要多活动",
         "push_emergency_title": "🚨 紧急求助",
         "push_emergency_body": "被守护者主动发出了求助，请立即确认。",
         "push_alert_cleared_title": "✅ 已确认平安",
@@ -193,6 +217,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "push_subscription_grace_period_body": "付款未成功，平安通知可能很快會停止。請檢查您的付款方式。",
         "noti_steps_title": "🚶 活動資訊",
         "noti_steps_body": "今天走了{steps}步。",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "活動量",
+        "activity_very_active": "非常活躍",
+        "activity_active": "活躍",
+        "activity_needs_exercise": "需要多活動",
         "push_emergency_title": "🚨 緊急求助",
         "push_emergency_body": "被守護者主動發出求助，請立即確認。",
         "push_alert_cleared_title": "✅ 已確認平安",
@@ -230,6 +260,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "noti_steps_title": "🚶 Aktivität",
         "noti_steps_body": "Heute {steps} Schritte gegangen.",
         "noti_steps_body_one": "Heute {steps} Schritt gegangen.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "Aktivität",
+        "activity_very_active": "Sehr aktiv",
+        "activity_active": "Aktiv",
+        "activity_needs_exercise": "Mehr Bewegung wäre gut",
         "push_emergency_title": "🚨 Hilferuf",
         "push_emergency_body": "Über die App wurde direkt um Hilfe gebeten. Bitte prüfen Sie sofort, ob alles in Ordnung ist.",
         "push_alert_cleared_title": "✅ Sicherheit bestätigt",
@@ -266,6 +302,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "push_subscription_grace_period_body": "Le paiement n'a pas abouti\u00a0: les alertes Anbu pourraient bientôt s'arrêter. Veuillez vérifier votre moyen de paiement.",
         "noti_steps_title": "🚶 Activité",
         "noti_steps_body": "{steps}\u00a0pas aujourd'hui.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "Activité",
+        "activity_very_active": "Très active",
+        "activity_active": "Active",
+        "activity_needs_exercise": "Peu active",
         "push_emergency_title": "🚨 Demande d'aide urgente",
         "push_emergency_body": "Votre proche a demandé de l'aide. Veuillez vérifier immédiatement.",
         "push_alert_cleared_title": "✅ Sécurité confirmée",
@@ -303,6 +345,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "noti_steps_title": "🚶 Actividad",
         "noti_steps_body": "Su ser querido ha caminado hoy {steps} pasos.",
         "noti_steps_body_one": "Su ser querido ha caminado hoy {steps} paso.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "Actividad",
+        "activity_very_active": "Muy activa",
+        "activity_active": "Activa",
+        "activity_needs_exercise": "Poca actividad",
         "push_emergency_title": "🚨 Petición de ayuda urgente",
         "push_emergency_body": "Su ser querido ha pedido ayuda. Compruébelo de inmediato.",
         "push_alert_cleared_title": "✅ Seguridad confirmada",
@@ -340,6 +388,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "noti_steps_title": "🚶 Attività",
         "noti_steps_body": "Oggi la persona cara ha fatto {steps} passi.",
         "noti_steps_body_one": "Oggi la persona cara ha fatto {steps} passo.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "Attività",
+        "activity_very_active": "Molto attiva",
+        "activity_active": "Attiva",
+        "activity_needs_exercise": "Poca attività",
         "push_emergency_title": "🚨 Richiesta di aiuto urgente",
         "push_emergency_body": "La persona cara ha chiesto aiuto. Verifichi subito.",
         "push_alert_cleared_title": "✅ Sicurezza confermata",
@@ -377,6 +431,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "noti_steps_title": "🚶 Activiteit",
         "noti_steps_body": "Vandaag {steps} stappen gezet.",
         "noti_steps_body_one": "Vandaag {steps} stap gezet.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "Activiteit",
+        "activity_very_active": "Zeer actief",
+        "activity_active": "Actief",
+        "activity_needs_exercise": "Weinig actief",
         "push_emergency_title": "🚨 Dringend hulpverzoek",
         "push_emergency_body": "Uw naaste heeft om hulp gevraagd. Ga direct na of alles goed is.",
         "push_alert_cleared_title": "✅ Veiligheid bevestigd",
@@ -414,6 +474,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "noti_steps_title": "🚶 Atividade",
         "noti_steps_body": "Seu ente querido caminhou {steps} passos hoje.",
         "noti_steps_body_one": "Seu ente querido caminhou {steps} passo hoje.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "Atividade",
+        "activity_very_active": "Muito ativa",
+        "activity_active": "Ativa",
+        "activity_needs_exercise": "Pouca atividade",
         "push_emergency_title": "🚨 Pedido de ajuda urgente",
         "push_emergency_body": "Seu ente querido pediu ajuda. Verifique imediatamente.",
         "push_alert_cleared_title": "✅ Segurança confirmada",
@@ -450,6 +516,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "push_subscription_grace_period_body": "Не удалось провести платёж, поэтому уведомления Anbu могут скоро прекратиться. Проверьте способ оплаты.",
         "noti_steps_title": "🚶 Активность",
         "noti_steps_body": "Шагов за сегодня: {steps}.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "Активность",
+        "activity_very_active": "Очень высокая",
+        "activity_active": "Высокая",
+        "activity_needs_exercise": "Низкая",
         "push_emergency_title": "🚨 Просьба о помощи",
         "push_emergency_body": "Подопечный попросил о помощи. Проверьте немедленно.",
         "push_alert_cleared_title": "✅ Безопасность подтверждена",
@@ -486,6 +558,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "push_subscription_grace_period_body": "تعذّر إتمام الدفع، لذا قد تتوقف إشعارات Anbu قريبًا. يُرجى التحقق من طريقة الدفع.",
         "noti_steps_title": "🚶 النشاط",
         "noti_steps_body": "عدد الخطوات اليوم: {steps}.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "النشاط",
+        "activity_very_active": "مرتفع جدًا",
+        "activity_active": "مرتفع",
+        "activity_needs_exercise": "منخفض",
         "push_emergency_title": "🚨 طلب مساعدة عاجل",
         "push_emergency_body": "طلب الشخص المحمي المساعدة. يُرجى التحقق فورًا.",
         "push_alert_cleared_title": "✅ تم التأكد من السلامة",
@@ -522,6 +600,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "push_subscription_grace_period_body": "Ödeme alınamadı; Anbu bildirimleri yakında durabilir. Lütfen ödeme yönteminizi kontrol edin.",
         "noti_steps_title": "🚶 Aktivite",
         "noti_steps_body": "Bugün {steps} adım attı.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "Etkinlik",
+        "activity_very_active": "Çok hareketli",
+        "activity_active": "Hareketli",
+        "activity_needs_exercise": "Az hareketli",
         "push_emergency_title": "🚨 Acil yardım talebi",
         "push_emergency_body": "Yakınınız yardım istedi. Lütfen hemen kontrol edin.",
         "push_alert_cleared_title": "✅ Güvende olduğu doğrulandı",
@@ -558,6 +642,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "push_subscription_grace_period_body": "Płatność się nie powiodła, więc powiadomienia Anbu mogą wkrótce przestać przychodzić. Sprawdź metodę płatności.",
         "noti_steps_title": "🚶 Aktywność",
         "noti_steps_body": "Liczba kroków dzisiaj: {steps}.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "Aktywność",
+        "activity_very_active": "Bardzo wysoka",
+        "activity_active": "Wysoka",
+        "activity_needs_exercise": "Niska",
         "push_emergency_title": "🚨 Prośba o pilną pomoc",
         "push_emergency_body": "Podopieczny poprosił o pomoc. Sprawdź natychmiast.",
         "push_alert_cleared_title": "✅ Potwierdzone przez opiekuna",
@@ -594,6 +684,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "push_subscription_grace_period_body": "Thanh toán không thành công nên thông báo của Anbu có thể sớm dừng. Vui lòng kiểm tra phương thức thanh toán.",
         "noti_steps_title": "🚶 Hoạt động",
         "noti_steps_body": "Hôm nay đã đi {steps} bước.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "Mức hoạt động",
+        "activity_very_active": "Rất năng động",
+        "activity_active": "Năng động",
+        "activity_needs_exercise": "Nên vận động thêm",
         "push_emergency_title": "🚨 Yêu cầu trợ giúp khẩn cấp",
         "push_emergency_body": "Người thân của bạn đã yêu cầu trợ giúp. Vui lòng kiểm tra ngay.",
         "push_alert_cleared_title": "✅ Đã xác nhận an toàn",
@@ -630,6 +726,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "push_subscription_grace_period_body": "ชำระเงินไม่สำเร็จ การแจ้งเตือนของ Anbu อาจหยุดในไม่ช้า กรุณาตรวจสอบวิธีชำระเงิน",
         "noti_steps_title": "🚶 กิจกรรม",
         "noti_steps_body": "วันนี้เดินไป {steps} ก้าว",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "ระดับการเคลื่อนไหว",
+        "activity_very_active": "สูงมาก",
+        "activity_active": "สูง",
+        "activity_needs_exercise": "ควรขยับมากขึ้น",
         "push_emergency_title": "🚨 ขอความช่วยเหลือฉุกเฉิน",
         "push_emergency_body": "ผู้ได้รับการดูแลขอความช่วยเหลือ กรุณาตรวจสอบทันที",
         "push_alert_cleared_title": "✅ ยืนยันความปลอดภัยแล้ว",
@@ -666,6 +768,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "push_subscription_grace_period_body": "Betalningen gick inte igenom, så aviseringar från Anbu kan snart upphöra. Kontrollera din betalningsmetod.",
         "noti_steps_title": "🚶 Aktivitet",
         "noti_steps_body": "{steps} steg i dag.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "Aktivitet",
+        "activity_very_active": "Mycket aktiv",
+        "activity_active": "Aktiv",
+        "activity_needs_exercise": "Låg aktivitet",
         "push_emergency_title": "🚨 Akut hjälpbegäran",
         "push_emergency_body": "Din närstående har bett om hjälp. Kontrollera omedelbart.",
         "push_alert_cleared_title": "✅ Säkerhet bekräftad",
@@ -702,6 +810,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "push_subscription_grace_period_body": "भुगतान पूरा नहीं हो सका, इसलिए Anbu की सूचनाएँ जल्द बंद हो सकती हैं। कृपया अपना भुगतान तरीका जाँचें।",
         "noti_steps_title": "🚶 गतिविधि",
         "noti_steps_body": "आज {steps} क़दम चले।",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "गतिविधि",
+        "activity_very_active": "बहुत ज़्यादा",
+        "activity_active": "अच्छी",
+        "activity_needs_exercise": "कम",
         "push_emergency_title": "🚨 आपातकालीन मदद का अनुरोध",
         "push_emergency_body": "आपके प्रियजन ने मदद माँगी है। कृपया तुरंत जाँच करें।",
         "push_alert_cleared_title": "✅ सुरक्षा की पुष्टि",
@@ -738,6 +852,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "push_subscription_grace_period_body": "Pembayaran gagal sehingga notifikasi Anbu mungkin segera berhenti. Silakan periksa metode pembayaran Anda.",
         "noti_steps_title": "🚶 Aktivitas",
         "noti_steps_body": "Hari ini berjalan {steps} langkah.",
+        # 활동량 라벨 — 걸음수 비공개 대상자의 정상 안부 Push 본문 뒤에 붙는다(append_activity).
+        # 앱 guardian_activity_* 와 글자까지 같게(보호자 카드와 같은 말). 바꾸면 앱도 같이.
+        "activity_prefix": "Aktivitas",
+        "activity_very_active": "Sangat aktif",
+        "activity_active": "Aktif",
+        "activity_needs_exercise": "Kurang gerak",
         "push_emergency_title": "🚨 Minta bantuan darurat",
         "push_emergency_body": "Orang tersayang Anda meminta bantuan. Segera periksa.",
         "push_alert_cleared_title": "✅ Keamanan dikonfirmasi",
@@ -795,6 +915,31 @@ def get_message(locale: str, key: str, **kwargs) -> str:
         return template.format(**kwargs) if kwargs else template
     except (KeyError, IndexError):
         return template
+
+
+# 활동량 등급 → 메시지 키. 등급 판정은 services/activity_level.py.
+_ACTIVITY_KEYS = {
+    "very_active": "activity_very_active",
+    "active": "activity_active",
+    "needs_exercise": "activity_needs_exercise",
+}
+
+
+def append_activity(locale: str, body: str, tier: str | None) -> str:
+    """정상 안부 본문 뒤에 "활동량: 활동적"을 붙인다(걸음수 비공개 대상자 전용).
+
+    구분자는 앱 labelSeparator(koSpaced: true)와 같은 표 — 보호자 카드와 글자까지 같게:
+    ko ` : `, fr `\u00a0: `, ja·zh 전각 `：`, 그 외 `: `. 문장과 라벨 사이는 공백 하나,
+    ja·zh는 본문이 `。`로 끝나므로 붙여 쓴다. 등급이 없으면(None·모르는 값) 본문 그대로.
+    """
+    key = _ACTIVITY_KEYS.get(tier or "")
+    if key is None:
+        return body
+    lang = resolve_locale(locale).split("_")[0]
+    sep = {"ko": " : ", "fr": "\u00a0: ", "ja": "：", "zh": "："}.get(lang, ": ")
+    label = f"{get_message(locale, 'activity_prefix')}{sep}{get_message(locale, key)}"
+    joiner = "" if lang in ("ja", "zh") else " "
+    return f"{body}{joiner}{label}"
 
 
 def get_steps_message(locale: str, steps: int) -> str:

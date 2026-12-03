@@ -33,7 +33,9 @@ async def generate_unique_invite_code(db: asyncpg.Connection) -> str:
     raise RuntimeError("invite_code 생성 실패 (10회 시도)")
 
 
-async def register_user(db: asyncpg.Connection, role: str, device: dict) -> dict:
+async def register_user(db: asyncpg.Connection, role: str, device: dict, share_steps: bool | None = None) -> dict:
+    """share_steps는 **신규 가입(INSERT)에만** 적용한다 — 같은 기기 재가입은 사용자가 정한 값을 유지.
+    None(구버전 앱)이면 DB 기본값 true(공개). database.py share_steps 주석 참조."""
     # 동일 device_id가 이미 등록된 기기인지 확인
     existing = await db.fetchrow(
         """SELECT u.id, u.role, u.invite_code, u.device_token
@@ -101,8 +103,9 @@ async def register_user(db: asyncpg.Connection, role: str, device: dict) -> dict
 
     async with db.transaction():
         user_id = await db.fetchval(
-            "INSERT INTO users (role, invite_code, device_token) VALUES ($1, $2, $3) RETURNING id",
-            role, invite_code, device_token,
+            "INSERT INTO users (role, invite_code, device_token, share_steps) "
+            "VALUES ($1, $2, $3, $4) RETURNING id",
+            role, invite_code, device_token, True if share_steps is None else share_steps,
         )
 
         await db.execute(

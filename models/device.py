@@ -24,6 +24,15 @@ class HeartbeatScheduleIn(BaseModel):
     heartbeat_minute: int = Field(..., ge=0, le=59)
 
 
+class ShareStepsIn(BaseModel):
+    """대상자의 걸음수 공개 여부(안부 시각 설정 창의 스위치). 표시만 바꾼다 — database.py share_steps 주석."""
+    share_steps: bool
+
+
+class ShareStepsOut(BaseModel):
+    share_steps: bool
+
+
 class HeartbeatScheduleOut(BaseModel):
     device_id: str
     heartbeat_hour: int
@@ -74,3 +83,5 @@ class DeviceInfoOut(BaseModel):
     # 서버가 지금 이 기기에 정각 v2를 보내는 중인가 — heartbeat 응답과 같은 값(services/android_v2.py).
     # ⚠️ 위 android_v2_test는 설치된 1.3.7+72·1.3.8+73이 읽으므로 그 빌드가 사라질 때까지 함께 둔다.
     android_v2_active: bool = False
+    # 걸음수 공개 여부(users.share_steps). 대상자 기능이 있는 기기만 의미가 있다.
+    share_steps: bool = True

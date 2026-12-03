@@ -8,7 +8,7 @@ import asyncpg
 from database import get_db
 from middleware.auth import get_current_user, require_guardian, require_subject
 from middleware import rate_limit
-from models.user import UserRegisterIn, UserRegisterOut, SubscriptionOut
+from models.user import UserRegisterIn, UserRegisterOut, SubscriptionOut, EnableSubjectIn
 from services.user_service import register_user, generate_unique_invite_code
 from services import push_service
 from i18n.messages import get_message
@@ -46,7 +46,7 @@ async def register(body: UserRegisterIn, request: Request, db: asyncpg.Connectio
         from fastapi import HTTPException, status
         raise HTTPException(status_code=400, detail="role은 'subject' 또는 'guardian'이어야 합니다")
 
-    result = await register_user(db, body.role, body.device.model_dump())
+    result = await register_user(db, body.role, body.device.model_dump(), share_steps=body.share_steps)
 
     sub = None
     if result["subscription"]:
@@ -63,10 +63,16 @@ async def register(body: UserRegisterIn, request: Request, db: asyncpg.Connectio
 
 @router.post("/enable-subject")
 async def enable_subject(
+    body: EnableSubjectIn | None = None,
     user: dict = Depends(require_guardian),
     db: asyncpg.Connection = Depends(get_db),
 ):
-    """보호자가 대상자 기능을 활성화 (G+S)"""
+    """보호자가 대상자 기능을 활성화 (G+S)
+
+    body는 선택이다 — 구버전 앱은 본문 없이 호출하므로 None이면 share_steps를 건드리지 않는다
+    (DB 값 그대로 = 기존 사용자는 공개). 새 앱은 share_steps=false를 실어 **새로 대상자가 되는**
+    G+S를 기본 비공개로 시작한다. 이미 활성화된 경우(아래 조기 반환)는 바꾸지 않는다.
+    """
     user_id = user["user_id"]
 
     # 이미 활성화 여부 확인
@@ -89,6 +95,10 @@ async def enable_subject(
             "UPDATE users SET invite_code = $1, updated_at = NOW() WHERE id = $2",
             invite_code, user_id,
         )
+        if body is not None and body.share_steps is not None:
+            await db.execute(
+                "UPDATE users SET share_steps = $1 WHERE id = $2", body.share_steps, user_id,
+            )
         # heartbeat 스케줄 기본값 설정
         await db.execute(
             """UPDATE devices SET heartbeat_hour = $1, heartbeat_minute = $2,

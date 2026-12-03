@@ -9,7 +9,7 @@ from middleware import rate_limit
 from middleware.auth import get_current_user, require_subject_feature
 from models.device import (
     FcmTokenIn, HeartbeatScheduleIn, HeartbeatScheduleOut, DeviceInfoOut, StepsSnapshotIn,
-    StepsBackfillIn, StepsBackfillOut,
+    StepsBackfillIn, StepsBackfillOut, ShareStepsIn, ShareStepsOut,
 )
 from models.guardian import StepHistoryOut
 from services import android_v2
@@ -68,7 +68,7 @@ async def get_my_device(
 
     # 보호자+대상자(G+S) 여부
     user_row = await db.fetchrow(
-        "SELECT invite_code FROM users WHERE id = $1", user["user_id"]
+        "SELECT invite_code, share_steps FROM users WHERE id = $1", user["user_id"]
     )
     is_also_subject = (
         user["role"] == "guardian"
@@ -89,6 +89,7 @@ async def get_my_device(
         invite_code=invite_code,
         android_v2_test=bool(row["android_v2_test"]),
         android_v2_active=await android_v2.is_active_for(db, user["user_id"], row["device_id"]),
+        share_steps=bool(user_row["share_steps"]) if user_row else True,
     )
 
 
@@ -194,6 +195,25 @@ async def update_heartbeat_schedule(
         heartbeat_minute=m,
         message="heartbeat 시각이 변경되었습니다. 다음 확인부터 적용됩니다.",
     )
+
+
+@router.put("/me/share-steps", response_model=ShareStepsOut)
+async def update_share_steps(
+    body: ShareStepsIn,
+    user: dict = Depends(require_subject_feature),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    """대상자가 보호자에게 걸음수를 보여 줄지 정한다(안부 시각 설정 창의 스위치).
+
+    ⚠️ **표시만 바꾼다** — false면 보호자 Push 본문에서 걸음수를 빼고(heartbeat_service), 보호자 앱이
+    그래프 대신 활동량 라벨+애니메이션을 그린다. 걸음수 수집·저장·조회 API는 그대로다.
+    예약시각·heartbeat 상태는 건드리지 않는다.
+    """
+    await db.execute(
+        "UPDATE users SET share_steps = $1, updated_at = NOW() WHERE id = $2",
+        body.share_steps, user["user_id"],
+    )
+    return ShareStepsOut(share_steps=body.share_steps)
 
 
 @router.post("/me/steps", response_model=StepHistoryOut)

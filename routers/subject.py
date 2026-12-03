@@ -36,6 +36,7 @@ async def link(
             last_seen=s["last_seen"],
             status=s["status"],
             alert=alert,
+            share_steps=s.get("share_steps", True),
         ),
     )
 
@@ -63,6 +64,7 @@ async def list_subjects(
                 battery_level=s.get("battery_level"),
                 weekly_steps=s.get("weekly_steps", []),
                 utc_offset_minutes=s.get("utc_offset_minutes"),
+                share_steps=s.get("share_steps", True),
             )
         )
     return SubjectListOut(

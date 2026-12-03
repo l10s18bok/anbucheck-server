@@ -21,7 +21,7 @@ async def get_max_subjects(db: asyncpg.Connection, guardian_user_id: int) -> int
 async def link_subject(db: asyncpg.Connection, guardian_user_id: int, invite_code: str) -> dict:
     # invite_code로 대상자 조회 (role 무관 — G+S도 대상자 기능 활성화 가능)
     subject = await db.fetchrow(
-        "SELECT id, invite_code FROM users WHERE invite_code = $1",
+        "SELECT id, invite_code, share_steps FROM users WHERE invite_code = $1",
         invite_code,
     )
 
@@ -76,13 +76,14 @@ async def link_subject(db: asyncpg.Connection, guardian_user_id: int, invite_cod
             "last_seen": last_seen,
             "status": subject_status,
             "alert": active_alert,
+            "share_steps": subject["share_steps"],
         },
     }
 
 
 async def get_subjects(db: asyncpg.Connection, guardian_user_id: int) -> dict:
     rows = await db.fetch(
-        """SELECT g.id AS guardian_id, u.id AS user_id, u.invite_code, u.created_at,
+        """SELECT g.id AS guardian_id, u.id AS user_id, u.invite_code, u.created_at, u.share_steps,
                   d.last_seen, d.device_id, d.heartbeat_hour, d.heartbeat_minute,
                   d.battery_level, d.timezone
            FROM guardians g
@@ -118,6 +119,7 @@ async def get_subjects(db: asyncpg.Connection, guardian_user_id: int) -> dict:
                 "battery_level": row["battery_level"],
                 "weekly_steps": weekly_steps,
                 "utc_offset_minutes": utc_offset_minutes(row["timezone"]),
+                "share_steps": row["share_steps"],
             }
         )
 

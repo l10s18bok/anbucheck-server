@@ -1136,6 +1136,31 @@ Response: 200 OK
   - `expired`: 서버 스케줄러가 만료 시 자동 변경
 - `guardian_count`: 대상자에 연결된 보호자 수
 - 앱 포그라운드 진입 시 서버 스케줄 동기화 용도
+- `share_steps`(2026-12-03 추가): 이 사용자의 걸음수 공개 여부(`users.share_steps`). §4.17.3
+
+
+### 4.17.3 걸음수 공개 설정 (안부 시각 설정 창의 스위치, 2026-12-03)
+```
+PUT /api/v1/devices/me/share-steps
+Headers:
+  Authorization: Bearer <device_token>
+Body: { "share_steps": false }
+Response: 200 OK
+{ "share_steps": false }
+```
+
+- 권한: 대상자 또는 G+S 보호자(`require_subject_feature`). 예약시각·heartbeat 상태는 건드리지 않는다.
+- **표시만 바꾼다.** 걸음수 수집·저장·`weekly_steps`·`step-history` 응답은 그대로다(사용자 결정 — 구버전
+  보호자 앱에는 계속 보인다). 바뀌는 것:
+  - 보호자 Push(`auto_report`·`alert_resolved`) 본문에서 걸음수를 빼고, 정형 문구 뒤에 **활동량 등급**을 붙인다
+    (`…정상 수신되었습니다. 활동량 : 활동적`). 등급은 보호자 카드와 같은 7일 평균 규칙(`services/activity_level.py`,
+    유효 3일 미만이면 붙이지 않음). 오늘의 정시 전송 + 걸음수 > 0일 때만 계산한다.
+  - `steps` 알림 카드(notification_events)는 **계속 저장**한다 — 새 보호자 앱이 숨기고, 다시 공개하면 보인다.
+  - `GET /subjects`·연결 응답의 `share_steps`로 새 보호자 앱이 그래프 대신 활동량 라벨+애니메이션을 그린다.
+- 기본값: DB는 `true`(기존 사용자·구버전 앱 신규 가입 = 공개). **새 앱**이 가입(`POST /users/register`의
+  `share_steps: false`, 신규 INSERT에만 적용)과 G+S 활성화(`POST /users/enable-subject` 본문
+  `{"share_steps": false}`, 선택)에 false를 실어 신규 대상자를 기본 비공개로 시작한다. DB 기본값을 false로
+  바꾸지 말 것 — 구버전 앱 신규 설치자가 스위치 없이 비공개로 묶인다.
 
 
 ### 4.17.1 걸음수 스냅샷 ([내 걸음수] 버튼)
@@ -2549,6 +2574,7 @@ CMD ["python", "main.py"]
 | `/api/v1/alerts/{id}/clear` | PUT | 개별 경고 클리어 (보호자가 건강 확인 후) |
 | `/api/v1/alerts/clear-all` | PUT | 대상자별 모든 활성 경고 일괄 클리어 + 적응형 주기 복원 |
 | `/api/v1/devices/me` | GET | 기기 정보 조회 (스케줄 동기화, 구독 상태 확인) |
+| `/api/v1/devices/me/share-steps` | PUT | 걸음수 공개 설정 — 표시만 바꿈(Push 본문·보호자 앱 그래프). §4.17.3 |
 | `/api/v1/devices/me/steps` | POST | [내 걸음수] — 당일 걸음수 적재 + N일 이력 반환. ⚠️ 안부 보고 아님(last_seen 미갱신·Push 없음) |
 | `/api/v1/devices/fcm-token` | PUT | FCM 토큰 갱신 |
 | `/api/v1/devices/{device_id}/heartbeat-schedule` | PATCH/PUT | heartbeat 시각 변경 (대상자만) |
