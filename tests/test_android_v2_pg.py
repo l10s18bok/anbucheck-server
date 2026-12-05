@@ -221,6 +221,7 @@ def test_v2_capable_heartbeat_turns_on_support_without_opening_the_app(monkeypat
     async def body(database):
         from models.heartbeat import HeartbeatIn
         from routers.heartbeat import heartbeat
+        from services.android_v2 import is_active_for
         async with database.get_pool().acquire() as db:
             uid, pk = await add_device(db, platform="android", push_hb=False)
             ios_uid, ios_pk = await add_device(db, platform="ios", push_hb=False)
@@ -229,13 +230,15 @@ def test_v2_capable_heartbeat_turns_on_support_without_opening_the_app(monkeypat
             # 구버전 payload — 바뀌지 않는다
             p = _payload(f"{today}_18:00"); p["device_id"] = dev
             out = await heartbeat(HeartbeatIn(**p), {"user_id": uid}, db)
-            assert out.android_v2_active is False
+            assert out.android_v2_active is None  # 2026-12-05부터 계산하지 않는다
             assert await db.fetchval("SELECT supports_push_heartbeat FROM devices WHERE id=$1", pk) is False
-            # 새 앱 payload — 켜지고, 같은 응답이 곧바로 true
+            assert await is_active_for(db, uid, dev) is False
+            # 새 앱 payload — 켜지고, 곧바로 v2 대상
             p = _payload(f"{today}_18:01"); p.update(device_id=dev, v2_capable=True)
             out = await heartbeat(HeartbeatIn(**p), {"user_id": uid}, db)
             assert await db.fetchval("SELECT supports_push_heartbeat FROM devices WHERE id=$1", pk) is True
-            assert out.android_v2_active is True
+            assert out.android_v2_active is None
+            assert await is_active_for(db, uid, dev) is True
             # iOS는 이 경로로 켜지 않는다(iOS 플래그는 확장 보유 여부 — fcm-token이 관리)
             ios_dev = await _dev_id(db, ios_uid)
             p = _payload(f"{today}_18:00"); p.update(device_id=ios_dev, v2_capable=True)

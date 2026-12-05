@@ -769,8 +769,8 @@ async def job_early_safety_net() -> None:
 # 재배포를 일으키는데 Aside로 배포·재시작을 하지 않는 것이 이 저장소 규칙이다(.ref/ASIDE-OPS.md §1).
 # 프로덕션 확대는 services/android_v2.py의 `ANDROID_V2_ALL_DEVICES`로 한다(대상 = `supports_push_heartbeat`) —
 # 그 플래그 없이 구버전 앱에 보내면 원본 알림이 그대로 떠 **정상인 날에도 매일 정각에
-# "아직 전하지 못했습니다"**가 된다. 이 스위치를 끄면 앱이 받는 `android_v2_active`도 false가 된다
-# (다음 안부 응답부터 알람·one-off가 정각으로 돌아간다 — 체크리스트 Phase C ①).
+# "아직 전하지 못했습니다"**가 된다. 이 스위치를 꺼도 앱 동작은 바뀌지 않는다 — 알람·워커는 언제나 정각이고
+# v2는 +10분 구제일 뿐이다(2026-11-30 구제 방식). 2026-12-05 Railway에 `ANDROID_V2_ALL_DEVICES=true`를 넣었다.
 ENABLE_ANDROID_V2_TRIGGER = os.getenv("ENABLE_ANDROID_V2_TRIGGER", "true").lower() == "true"
 # 창: 예약시각 +10분 ~ +30분(오프셋은 schedule_claim.OFFSET_ANDROID_V2_TRIGGER). +60분 미전송 알림보다 먼저 끝난다.
 ANDROID_V2_TRIGGER_WINDOW_MIN = 20
@@ -809,7 +809,7 @@ async def job_android_v2_trigger() -> None:
             limit=PUSH_JOB_BATCH,
             platform="android",
             need_fcm_token=True,
-            # 대상 조건은 services/android_v2.py 한 곳 — 앱의 `android_v2_active`와 같은 판정이다.
+            # 대상 조건은 services/android_v2.py 한 곳 — 관리자 진단(`is_active_for`)과 같은 판정이다.
             # 시험 모드 기기, 또는 전체 확대 스위치(ANDROID_V2_ALL_DEVICES) + v2 지원 앱. 자동 제외 기기는 빠진다.
             android_v2_targets=True,
         )

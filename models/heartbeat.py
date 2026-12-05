@@ -54,7 +54,7 @@ class HeartbeatOut(BaseModel):
     server_time: str
     heartbeat_hour: int
     heartbeat_minute: int
-    # 서버가 지금 이 기기에 예약시각 정각 FCM v2를 보내는 중인가(services/android_v2.py `is_active_for`).
-    # Android 앱은 true일 때만 알람·one-off를 예약시각 +5분으로 미룬다. 조회 실패 시 None(앱은 이전 값 유지).
-    # 구버전 앱은 이 필드를 모르고 무시한다.
+    # 2026-12-05부터 계산하지 않는다(항상 None). 예전에는 서버가 이 기기를 v2 대상으로 보는지 실었는데
+    # (1.3.8+74 이전 시험 빌드가 알람 미루기에 썼다), 이제 어떤 앱도 읽지 않아 안부마다 조회 1회 낭비였다.
+    # 필드는 응답 모양을 바꾸지 않으려고 남긴다. 진단은 관리자 엔드포인트(services/android_v2.is_active_for).
     android_v2_active: Optional[bool] = None

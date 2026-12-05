@@ -12,7 +12,6 @@ from models.device import (
     StepsBackfillIn, StepsBackfillOut, ShareStepsIn, ShareStepsOut,
 )
 from models.guardian import StepHistoryOut
-from services import android_v2
 from services.step_backfill import backfill_steps
 from services.subject_service import record_steps_snapshot
 from services.timezone_sync import validated_new_timezone
@@ -88,7 +87,6 @@ async def get_my_device(
         is_also_subject=is_also_subject,
         invite_code=invite_code,
         android_v2_test=bool(row["android_v2_test"]),
-        android_v2_active=await android_v2.is_active_for(db, user["user_id"], row["device_id"]),
         share_steps=bool(user_row["share_steps"]) if user_row else True,
     )
 

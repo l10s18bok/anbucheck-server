@@ -124,7 +124,7 @@ async def claim_due_devices(
         extra.append("AND d.android_v2_test = true")
     if exclude_android_v2_test:
         extra.append("AND d.android_v2_test = false")
-    # 정각 v2 잡의 대상 — 앱에 주는 `android_v2_active`와 **같은 조건 문자열**(services/android_v2.py)
+    # v2 구제 잡의 대상 — 관리자 진단(`is_active_for`)과 **같은 조건 문자열**(services/android_v2.py)
     if android_v2_targets:
         from services.android_v2 import target_condition_sql
         extra.append(target_condition_sql("d"))

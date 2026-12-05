@@ -9,9 +9,9 @@
 것이 없다 — v2가 멈춰도 앱 동작은 그대로다.
 
 ## 판정을 한 곳에 두는 이유
-발송 대상(`claim_due_devices(android_v2_targets=True)`)과 응답의 `android_v2_active`가 같은 조건을 쓴다.
-⚠️ `android_v2_active`는 **이제 어떤 앱도 읽지 않는다**(1.3.8+74부터 미루기 없음, 그 전 시험 빌드는
-`android_v2_test`를 읽는다). 진단용으로만 남아 있다 — 지울 때는 PRD §4.6 표도 함께 고친다.
+발송 대상(`claim_due_devices(android_v2_targets=True)`)과 관리자 진단(`is_active_for`)이 같은 조건을 쓴다.
+⚠️ 안부·`/devices/me` 응답의 `android_v2_active`는 **2026-12-05부터 계산하지 않는다**(항상 null) — 1.3.8+74부터
+어떤 앱도 읽지 않는데 안부마다 조회 1회를 썼다. 그 전 시험 빌드는 `android_v2_test`를 읽는다.
 
 ## 판정 (모두 참이어야 v2 대상)
 - 서버 스위치 `ENABLE_ANDROID_V2_TRIGGER`(scheduler.py — 끄면 v2 발송이 멈출 뿐 앱 동작은 그대로)
@@ -49,8 +49,8 @@ import asyncpg
 logger = logging.getLogger(__name__)
 
 # 전체 확대 스위치 — **기본 꺼짐**. 꺼져 있으면 시험 모드 기기(`android_v2_test`)에만 보낸다.
-# 프로덕션 확대(체크리스트 Phase C "추가" 첫 항목) 때 켠다. Railway 변수 대신 코드 기본값을 바꾸는 것이
-# 이 저장소 관례다(변수 변경은 재배포를 일으킨다 — scheduler.py ENABLE_ANDROID_V2_TRIGGER 주석).
+# 프로덕션 확대(체크리스트 Phase C "추가" 첫 항목) 때 켠다. ✅ **2026-12-05 21:12 Railway 변수
+# `ANDROID_V2_ALL_DEVICES=true`로 켰다**(사용자 결정, 1.3.8 Android 출시 당일) — 코드 기본값은 false 그대로다.
 ANDROID_V2_ALL_DEVICES = os.getenv("ANDROID_V2_ALL_DEVICES", "false").lower() == "true"
 
 # ③ 몇 번이면 제외하나 / 몇 일 안의 관찰만 세나 = 자동 제외가 몇 일 뒤 풀리나

@@ -30,13 +30,13 @@ async def heartbeat(
         push_service.end_deferred_pushes(token)
         # 처리 도중 예외가 나도, 그 전에 이미 확정된 상태 변경(예: 경고 해소)의 푸시는 나가야 한다.
         push_service.spawn_deferred_pushes(groups)
-    # Android FCM v2 서버 신호(체크리스트 Phase C ①) — **모든 응답 경로**(처리·중복·지난 기록)에 싣는다.
-    # 앱은 안부를 매일 보내므로, 서버 스위치를 내리면 다음 안부 응답에서 전 기기가 정각 동작으로 돌아간다.
-    # 조회 실패는 None — 앱은 이전 값을 유지한다(안부 수신 자체는 이미 끝났다).
-    try:
-        if body.v2_capable is True:
+    # v2 콜백을 가진 앱(1.3.8~)의 안부 → `supports_push_heartbeat`를 켠다. 업데이트 후 앱을 열지 않는
+    # 대상자도 안부 한 번으로 v2 대상이 된다. 실패해도 안부 수신은 이미 끝났다.
+    # ⚠️ 응답의 `android_v2_active`는 2026-12-05부터 **계산하지 않는다**(항상 null). 어떤 앱도 읽지 않는
+    # 진단 값인데 안부마다 조회 1회를 썼다. 진단은 관리자 엔드포인트(`is_active_for`)로 한다.
+    if body.v2_capable is True:
+        try:
             await android_v2.mark_capable(db, user["user_id"], body.device_id)
-        result["android_v2_active"] = await android_v2.is_active_for(db, user["user_id"], body.device_id)
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"[heartbeat] android_v2_active 조회 실패 device={body.device_id[:8]}: {e}")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[heartbeat] v2 지원 표시 실패 device={body.device_id[:8]}: {e}")
     return HeartbeatOut(**result)
