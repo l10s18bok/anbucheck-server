@@ -29,6 +29,17 @@ _firebase_app = None
 _FCM_THREADS = int(os.getenv("FCM_THREADS", "20"))
 _FCM_EXECUTOR = ThreadPoolExecutor(max_workers=_FCM_THREADS, thread_name_prefix="fcm")
 
+# 보호자 알림 전용 통로(2026-12-05). 위 `_FCM_EXECUTOR`는 이제 **대상자 기기로 가는 대량 트리거**
+# (iOS 정시 트리거·Android v2 구제·+60분 미전송 알림)만 쓴다. 예전에는 보호자 알림(경고·긴급·정상 안부)도
+# 같은 풀을 썼는데, 가장 붐비는 정각에 iOS 트리거 수백 건과 Android 안부 도착으로 생긴 보호자 정상 안부
+# 푸시가 한꺼번에 몰려 **긴급·경고 알림이 트리거 뒤에 줄을 섰다**. 크기는 기존 풀과 같게 둬서, 보호자
+# 알림만 나가는 시간대의 처리량은 예전 그대로다(줄이지 말 것 — 정각 보호자 안부 푸시가 이 풀을 가득 쓴다).
+# ⚠️ 대량 트리거 풀도 줄이지 말 것 — iOS 확장은 정각에 도착해야 의미가 있다.
+_FCM_GUARDIAN_THREADS = int(os.getenv("FCM_GUARDIAN_THREADS", str(_FCM_THREADS)))
+_FCM_GUARDIAN_EXECUTOR = ThreadPoolExecutor(
+    max_workers=_FCM_GUARDIAN_THREADS, thread_name_prefix="fcm-guardian",
+)
+
 # FCM HTTP 호출 타임아웃(초). SDK 기본값은 120초라 응답 없는 호출 하나가 스레드를 2분간 붙잡아
 # 풀 전체를 굳게 만들 수 있다.
 _FCM_HTTP_TIMEOUT = float(os.getenv("FCM_HTTP_TIMEOUT", "10"))
@@ -217,8 +228,13 @@ async def send_push(
     sound: Optional[str] = "default",
     notification_tag: Optional[str] = None,
     apns_collapse_id: Optional[str] = None,
+    bulk: bool = False,
 ) -> bool:
     """일반 Push 알림 발송.
+
+    bulk: True면 대량 트리거 통로(`_FCM_EXECUTOR`)로 보낸다 — 스케줄러가 대상자 기기로 한꺼번에 보내는
+      iOS 정시 트리거·+60분 미전송 알림만. 기본(False)은 보호자 알림 통로(`_FCM_GUARDIAN_EXECUTOR`).
+      새 푸시 함수를 만들 때 보호자에게 가는 것이면 기본값 그대로 둔다.
 
     notification_tag: Android AndroidNotification.tag 직접 지정.
       None이면 data의 subject_user_id / invite_code 기반 자동 계산.
@@ -269,7 +285,8 @@ async def send_push(
             ),
             token=fcm_token,
         )
-        await asyncio.get_running_loop().run_in_executor(_FCM_EXECUTOR, messaging.send, message)
+        executor = _FCM_EXECUTOR if bulk else _FCM_GUARDIAN_EXECUTOR
+        await asyncio.get_running_loop().run_in_executor(executor, messaging.send, message)
         logger.info(f"{_format_push_log_prefix(fcm_token, data)} 발송 완료")
         return True
     except Exception as e:
@@ -335,6 +352,7 @@ async def push_subject_safety_net(fcm_token: str, locale: str = "ko_KR") -> bool
         data={"type": "subject_safety_net"},
         sound="default",
         notification_tag="anbu_safety_net",  # 전용 태그 — 구독/보호자 알림의 anbu_subject_default와 분리
+        bulk=True,  # 스케줄러가 대상자 기기로 한꺼번에 보낸다 — 보호자 알림 통로를 막지 않게
     )
 
 
@@ -365,6 +383,7 @@ async def push_heartbeat_trigger(fcm_token: str, locale: str = "ko_KR", collapse
         notification_tag="anbu_heartbeat_push",
         # 진단용으로 끌 수 있게 둔다 — collapse-id가 전달을 막는지 A/B로 가르기 위함.
         apns_collapse_id="anbu_heartbeat_push" if collapse else None,
+        bulk=True,  # 정각에 수백 건이 한꺼번에 나간다 — 보호자 알림 통로를 막지 않게
     )
 
 

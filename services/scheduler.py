@@ -92,7 +92,8 @@ MISSED_CHECK_BATCH = 300
 # tick이 버려진다(Discord "겹침" 경보).
 MISSED_CHECK_TICK_BUDGET_S = 45
 
-# 푸시 전용 잡의 동시 발송 상한 — FCM 전용 스레드풀(push_service._FCM_THREADS, 기본 20)과 맞춘다.
+# 푸시 전용 잡의 동시 발송 상한 — FCM 대량 트리거 풀(push_service._FCM_THREADS, 기본 20)과 맞춘다.
+# 보호자 알림은 별도 풀(_FCM_GUARDIAN_EXECUTOR)이라 이 잡들이 가득 차도 밀리지 않는다(2026-12-05).
 _PUSH_JOB_CONCURRENCY = int(os.getenv("FCM_THREADS", "20"))
 # 미수신 체크 동시 처리 수. 행마다 자기 DB 커넥션을 쓰므로 스케줄러 풀(database.py 주석 참조) 안에서 정한다.
 # ⚠️ 풀에서 락 커넥션 4개 + 여유 2개를 뺀 값을 넘지 않게 묶는다 — 넘으면 다른 잡의 락 획득이 시간 초과돼
