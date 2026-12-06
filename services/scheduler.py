@@ -580,8 +580,15 @@ async def _send_claimed_pushes(targets, *, slot_column: str, push_fn) -> int:
 # 2-b. iOS 예약시각 heartbeat 트리거 푸시 (매 1분)
 # ─────────────────────────────────────────────────────────────
 
+# iOS 트리거 잡이 매분 몇 초에 도는가 — 기기 시계 오차 여유(setup_scheduler 주석, 2026-12-06).
+IOS_TRIGGER_SECOND = 15
+
+
 async def job_ios_heartbeat_trigger() -> None:
-    """iOS 대상자 기기로 **예약시각 정각**에 트리거 푸시를 보낸다.
+    """iOS 대상자 기기로 **예약시각 정각(+15초)**에 트리거 푸시를 보낸다.
+
+    ⚠️ +15초는 기기 시계가 몇 초 늦은 아이폰 대비다 — 확장은 예약시각 전에 도착한 트리거를 버린다
+    (`IOS_TRIGGER_SECOND`, setup_scheduler 주석).
 
     iOS는 앱이 강제 종료되면 어떤 스케줄러도 돌지 않는다. 킬 상태에서도 실행되는
     유일한 경로가 표시형 푸시가 띄우는 **Notification Service Extension**이며,
@@ -865,8 +872,12 @@ def setup_scheduler() -> AsyncIOScheduler:
     # fire해도 락을 잡은 하나만 실제로 실행되어 중복 push/중복 정리를 차단한다.
     scheduler.add_job(_singleton(LOCK_HEARTBEAT_CHECK)(job_heartbeat_check), CronTrigger(second=0), id="heartbeat_check", replace_existing=True)
     logger.info("스케줄러 등록: Heartbeat 미수신 체크 — 매 분 정각 실행")
-    scheduler.add_job(_singleton(LOCK_IOS_HB_TRIGGER)(job_ios_heartbeat_trigger), CronTrigger(second=0), id="ios_hb_trigger", replace_existing=True)
-    logger.info("스케줄러 등록: iOS heartbeat 트리거 푸시 — 매 분 정각 실행(예약시각 정각 발송)")
+    # ⚠️ iOS 트리거만 **매분 15초**에 돈다(2026-12-06). 0초에 보내면 시계가 몇 초 늦은 아이폰에서 확장이
+    # 트리거를 "예약시각 전 도착"(`before-schedule` — 자정 넘겨 배달된 어제 트리거를 거르는 가드)으로 보고
+    # 버린다. 실측: 테스트 아이폰 시계가 2.1초 늦어 19:00:01 발송분이 폰 시각 18:59:59에 도착 → 미전송.
+    # 15초면 폰 시계가 15초까지 늦어도 통과한다. 0초로 되돌리지 말 것(ios_nse_field_notes §23).
+    scheduler.add_job(_singleton(LOCK_IOS_HB_TRIGGER)(job_ios_heartbeat_trigger), CronTrigger(second=IOS_TRIGGER_SECOND), id="ios_hb_trigger", replace_existing=True)
+    logger.info("스케줄러 등록: iOS heartbeat 트리거 푸시 — 매 분 %d초 실행(예약시각 +%d초 발송)", IOS_TRIGGER_SECOND, IOS_TRIGGER_SECOND)
     # ⚠️ 이 한 줄이 조기 미전송 알림 전체의 on/off 스위치다 — 주석 처리하면
     # job_heartbeat_check(+2h)만 남아 정확히 이전 동작으로 돌아간다.
     scheduler.add_job(_singleton(LOCK_EARLY_SAFETY_NET)(job_early_safety_net), CronTrigger(second=0), id="early_safety_net", replace_existing=True)

@@ -65,6 +65,9 @@ def test_scheduler_is_registered_with_the_skip_listener_and_safe_defaults():
     masks = [mask for _, mask in s._listeners]
     assert any(m & EVENT_JOB_MAX_INSTANCES and m & EVENT_JOB_MISSED for m in masks)
     assert {j.id for j in s.get_jobs()} >= {"heartbeat_check", "ios_hb_trigger", "early_safety_net"}
+    # iOS 트리거는 매분 15초 — 0초면 시계가 몇 초 늦은 아이폰의 확장이 before-schedule로 버린다(2026-12-06)
+    ios = s.get_job("ios_hb_trigger")
+    assert str(ios.trigger.fields[ios.trigger.FIELD_NAMES.index("second")]) == "15"
 
 
 # ───────────────────────── 지연 푸시 인프라 ─────────────────────────
