@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 LOCK_DDL = 100               # startup CREATE TABLE / 마이그레이션
 LOCK_HEARTBEAT_CHECK = 1     # 매 분 미수신 경고 체크
-LOCK_CLEANUP_NOTI = 2        # 자정 알림 정리
+LOCK_CLEANUP_NOTI = 2        # 알림 정리(15분마다, 대상자·보호자 모두 자정 지난 것)
 LOCK_SUB_EXPIRE = 3          # 구독 만료 체크
 LOCK_CLEANUP_SUBJECTS = 4    # 미연결 대상자 정리
 LOCK_CLEANUP_LOGS = 5        # heartbeat_logs 30일 초과 삭제

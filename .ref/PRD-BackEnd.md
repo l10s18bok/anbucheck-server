@@ -38,7 +38,7 @@
 - 대상자-보호자 연결은 서버가 발급한 **고유 코드(invite_code)**로 매칭
 - DB가 유출되어도 개인 식별 불가 (device_id, invite_code, 보호자가 붙인 별칭만 존재)
 - 보호자가 대상자를 식별하기 위한 별칭은 **클라이언트 로컬이 원본**이며, 서버에는 **Push 렌더링용 사본**을 보관한다(`guardians.alias`, §4.4.1). 알림 트레이에 "삼촌 · …"처럼 누구의 알림인지 표시하려면 앱이 꺼져 있어도 OS가 그리는 알림에 이름이 들어가야 하고, 그 문구는 서버만 만들 수 있기 때문이다. 이는 **대상자의 실명이 아니라 보호자가 스스로 붙인 호칭**이고, 저장한 그 보호자에게만 되돌려 보내진다(다른 보호자·대상자에게 노출되지 않음)
-- **위치정보는 정기 heartbeat에서 수집하지 않음.** 대상자가 `POST /api/v1/emergency` 호출 시, 또는 안부 알림을 탭해 `POST /api/v1/location-share`를 보낼 때(§4.7.1) lat/lng/accuracy를 1회 첨부하며, 서버는 `notification_events` 테이블에만 저장하고 대상자 기기 타임존 자정 스케줄러가 다른 알림과 함께 일괄 삭제 (§4.7 / §6.4 참조). 긴급 요청 시 대상자가 다이얼로그에 직접 입력한 선택 메시지(`message`, 최대 100자)도 동일 정책 — `notification_events.message_params.note`에만 저장, 자정 정리 시 삭제, 미입력 시 없음 (자유 입력이므로 대상자 본인의 자발적 자기 진술)
+- **위치정보는 정기 heartbeat에서 수집하지 않음.** 대상자가 `POST /api/v1/emergency` 호출 시, 또는 안부 알림을 탭해 `POST /api/v1/location-share`를 보낼 때(§4.7.1) lat/lng/accuracy를 1회 첨부하며, 서버는 `notification_events` 테이블에만 저장하고 알림 정리 스케줄러가 대상자·연결된 보호자 모두의 자정이 지나면 다른 알림과 함께 삭제 (§4.7 / §6.4 참조). 긴급 요청 시 대상자가 다이얼로그에 직접 입력한 선택 메시지(`message`, 최대 100자)도 동일 정책 — `notification_events.message_params.note`에만 저장, 자정 정리 시 삭제, 미입력 시 없음 (자유 입력이므로 대상자 본인의 자발적 자기 진술)
 
 
 ### 1.5 수익 모델
@@ -783,7 +783,7 @@ Response: 200 OK
 - 연결된 보호자 전원에게 긴급 Push 발송 (DND 무시, `asyncio.gather` 병렬). FCM `data` 필드에 `lat`/`lng`/`accuracy` 값이 있을 때만 문자열로 포함 — 보호자 앱이 이 값으로 지도 페이지 라우팅
 - 보호자 구독 만료와 무관하게 항상 발송
 - 클라이언트에서 확인 다이얼로그를 표시하여 오탐 방지
-- 위치·메시지 프라이버시: 정기 heartbeat에는 수집하지 않으며, 저장 범위는 `notification_events` 1곳, 보관 기간은 최대 24시간 (자정 정리 스케줄러가 삭제). 메시지는 대상자 **본인의 자발적 자기 진술**이며 서버가 능동 수집하는 개인정보가 아님
+- 위치·메시지 프라이버시: 정기 heartbeat에는 수집하지 않으며, 저장 범위는 `notification_events` 1곳, 보관 기간은 대상자·보호자 모두의 자정까지, 최대 24시간 (알림 정리 스케줄러가 삭제, §6.4). 메시지는 대상자 **본인의 자발적 자기 진술**이며 서버가 능동 수집하는 개인정보가 아님
 
 
 ### 4.7.1 위치 공유 (대상자 전용, 2026-12-07)
@@ -807,7 +807,7 @@ Response: 200 OK
 
 - 대상자가 **자기 안부 알림을 탭**했을 때만 앱이 보낸다(앱 PRD-FrontEnd §2.5.3). 정기 heartbeat에는 위치를 싣지 않는다
 - ⚠️ **안부 보고가 아니다** — `devices`(last_seen 등)·`alerts`·`suspicious_count`를 갱신하지 않는다. 갱신하면 정시 트리거·미수신 체크가 그날 그 기기를 건너뛴다(§4.6 last_seen 규칙). 경고 해소도 하지 않는다
-- `notification_events`에 `alert_level='info'`, `message_key='location_share'`, `location_lat/lng/accuracy/captured_at` 저장 → 긴급 위치와 같이 **기기 로컬 자정 정리 때 삭제**
+- `notification_events`에 `alert_level='info'`, `message_key='location_share'`, `location_lat/lng/accuracy/captured_at` 저장 → 긴급 위치와 같이 **대상자·보호자 모두의 자정이 지나면 삭제**(§6.4)
 - Push: `push_service.push_location_share` — type `location_share`, 제목 `push_location_share_title`, 본문 `push_location_share_body`(앱 `noti_location_share_body`와 같은 글자), 별칭은 본문 앞 ` · `. data에 lat/lng/accuracy(참고용 — 목록이 서버에서 다시 읽는다). `info` 등급이라 보호자 '정보' 스위치·DND를 따른다
 - 응답 `guardians`는 **연결 보호자 수**다(구독 만료 포함) — 만료 보호자만 있는 상태를 대상자에게 드러내지 않으려고 구독으로 거르지 않는다. 0이면 앱이 "연결된 보호자가 없다"고 안내한다
 - 앱 탭 진입이 사용자 동작 1회라 서버 측 빈도 제한은 두지 않는다
@@ -2127,24 +2127,36 @@ Nms`, 기기별로는 `send_push`가 `subject_safety_net (토큰 앞 10자)`를 
 ```
 
 
-### 6.4 당일 알림 자정 정리
+### 6.4 알림 정리 — 대상자·보호자 모두 자정이 지난 알림 삭제
 ```
-실행 주기: 매일 00:00 KST
+실행 주기: 15분마다(매 :00·:15·:30·:45의 40초) — services/scheduler.py job_cleanup_notifications
 
-처리 흐름:
-1. notification_events 테이블에서 대상자별 timezone 조회
-   SELECT DISTINCT ne.subject_user_id,
-          COALESCE(d.timezone, 'Asia/Seoul') AS tz
-   FROM notification_events ne
-   LEFT JOIN devices d ON d.user_id = ne.subject_user_id
+컷오프(대상자별) = 대상자 기기와 연결된 모든 보호자 기기의 "오늘 로컬 0시" 중 가장 이른 값
+  - 기기가 없거나 timezone이 잘못된 이름이면 Asia/Seoul로 본다
 
-2. 각 대상자의 기기 timezone 기준 자정 이전 알림 삭제
-   DELETE FROM notification_events
-   WHERE subject_user_id = $1 AND created_at < $2
-   (자정 = 대상자 기기 timezone 기준 오늘 00:00 UTC 변환값)
-
-※ 당일 알림만 보관하고 전날 이전 알림은 자정에 일괄 삭제
+처리 흐름 (왕복 2회, 대상자별 루프 없음):
+1. SELECT DISTINCT timezone FROM devices
+   → 시간대 이름마다 오늘 0시(UTC)를 Python ZoneInfo로 한 번씩 계산
+2. 집합 DELETE 한 번: notification_events의 대상자별로 대상자·보호자 기기 시간대를
+   위 표와 붙여 MIN(0시)를 구하고, created_at < 컷오프인 행 삭제
+   (dismissed_notifications는 ON DELETE CASCADE로 함께 삭제)
 ```
+
+⚠️ **대상자 시간대 하나만 보고 지우지 말 것(2026-12-08).** 보호자 알림 목록(§`GET /notifications`)은
+**보호자** `X-Timezone-Offset` 기준 "오늘 0시 이후"를 보여 준다. 예전 잡(매일 00:00 KST, 대상자 자정
+이전 삭제)은 대상자가 보호자보다 시간이 앞선 지역일 때(대상자 한국·보호자 뉴욕) 뉴욕 오전 10시에 보호자가
+**아직 오늘 받은 알림과 긴급·공유 위치를 잃게** 했다. 지금 규칙은 누군가에게 아직 오늘인 알림을 남긴다.
+
+- 보관 기간: **최대 24시간**(+정리 주기 15분, 서머타임 바뀌는 날 25시간). 각자의 '다음 자정'은 누구에게나
+  24시간 안에 오고 알림은 그중 가장 늦은 자정에 지워진다(시간대 조합 무작위 대입으로 확인, 12-08).
+  예전 매일 00:00 KST 잡은 KST보다 늦은 시간대 대상자의 알림을 최대 약 34시간 남겼다. 처리방침(averic-lab 20개 언어)은
+  "대상자와 보호자 모두의 자정이 지나면, 최대 24시간"으로 고지한다 — 규칙을 바꾸면 그 문구도 함께 고친다
+- 15분 주기: 인도(+5:30)·네팔(+5:45) 같은 시간대의 자정도 15분 안에 지운다. 지울 게 없으면 로그도 남기지 않는다
+- 부하(12-08 실측, 대상자 10만·보호자 15만·알림 30만): 시간대 조회 15ms + DELETE 평소 0.3초.
+  0초(미수신·조기 미전송·v2)·15초(iOS 트리거) 잡과 겹치지 않게 40초에 돈다
+- 알려진 틈: 정리는 `devices.timezone`(보호자는 `PUT /devices/fcm-token` 때 갱신), 목록은 요청 헤더를 쓴다.
+  여행 중이라 저장된 시간대가 옛 값이면 어긋날 수 있다(드묾, 고치지 않음)
+- 테스트: tests/test_notification_cleanup_pg.py(실제 Postgres), tests/test_notification_cleanup_cutoff.py
 
 
 ### 6.5 heartbeat_logs 30일 초과 삭제

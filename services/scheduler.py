@@ -6,7 +6,7 @@
 
 ⚠️ 위 세 잡은 "정확히 그 분"이 아니라 **창 + 슬롯 선점** 방식이다. 설계 근거와 불변 규칙은
 services/schedule_claim.py 상단 주석을 먼저 읽을 것.
-- 매일 00:00 KST: 당일 보호자 알림 자정 일괄 삭제
+- 15분마다(40초): 대상자·보호자 모두 자정이 지난 알림 삭제
 - 매일 00:00 KST: 구독 만료 체크
 - 매일 03:00 KST: 보호자 미연결 대상자 정리
 - 매일 04:00 KST: 30일 초과 heartbeat_logs 삭제 + Android v2 자동 제외 7일 만료
@@ -19,7 +19,7 @@ import logging
 import os
 import threading
 from datetime import datetime, timezone, timedelta
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -370,35 +370,70 @@ async def _escalate_urgent_if_needed(
 
 
 # ─────────────────────────────────────────────────────────────
-# 3. 당일 알림 자정 일괄 삭제 (매일 00:00 KST)
+# 3. 알림 정리 (15분마다) — 대상자·연결된 보호자 모두의 자정이 지난 알림 삭제
 # ─────────────────────────────────────────────────────────────
+#
+# ⚠️ 대상자 시간대 하나만 보고 지우지 말 것(2026-12-08). 보호자 목록은 **보호자 시간대** 기준 "오늘 0시
+# 이후"를 보여 주는데(routers/notifications.py), 대상자가 보호자보다 시간이 앞선 지역(예: 대상자 한국·
+# 보호자 뉴욕)이면 대상자 자정(뉴욕 오전 10시)에 지워져 보호자가 **아직 오늘 받은 알림·긴급 위치를 잃었다**.
+# 그래서 컷오프는 대상자와 연결된 모든 보호자 기기의 "오늘 로컬 0시" 중 **가장 이른 값**이다 — 누군가에게
+# 아직 오늘인 알림은 남는다. 그래도 보관은 **최대 24시간**이다 — 각자의 '다음 자정'은 누구에게나 24시간 안에
+# 오고, 알림은 그중 가장 늦은 자정에 지워지기 때문(서머타임 바뀌는 날만 25시간). 처리방침(averic-lab 20개 언어)이
+# "대상자와 보호자 모두의 자정이 지나면, 최대 24시간"으로 고지하니 규칙을 바꾸면 그 문구도 함께 고친다.
+#
+# 15분마다 도는 이유: 인도(+5:30)·네팔(+5:45) 같은 30·45분 시간대의 자정도 늦어도 15분 안에 지운다.
+# 부하(대상자 10만·알림 30만 실측, 12-08): 기기 시간대 이름 조회 1회(15ms) + 집합 DELETE 1회(평소 0.3초).
+# 시간대별 0시는 기기에 있는 시간대 이름(수백 개)마다 한 번만 계산한다 — 대상자별 왕복·계산 없음.
+
+_CLEANUP_FALLBACK_TZ = "Asia/Seoul"
+
+_CLEANUP_DELETE_SQL = """
+WITH tzc(tz, cut) AS (SELECT * FROM unnest($1::text[], $2::timestamptz[])),
+     s AS (SELECT DISTINCT subject_user_id AS sid FROM notification_events),
+     viewers AS (
+        SELECT s.sid, d.timezone AS tz FROM s JOIN devices d ON d.user_id = s.sid
+        UNION ALL
+        SELECT s.sid, gd.timezone FROM s
+          JOIN guardians g ON g.subject_user_id = s.sid
+          JOIN devices gd ON gd.user_id = g.guardian_user_id
+     ),
+     cut AS (
+        -- 기기가 없거나 시간대 표에 없는 이름이면 기본값($3, 서울 0시)
+        SELECT s.sid, MIN(COALESCE(tzc.cut, $3)) AS cutoff
+          FROM s LEFT JOIN viewers v ON v.sid = s.sid LEFT JOIN tzc ON tzc.tz = v.tz
+         GROUP BY s.sid
+     )
+DELETE FROM notification_events ne USING cut
+ WHERE ne.subject_user_id = cut.sid AND ne.created_at < cut.cutoff"""
+
+
+def local_midnight_utc(tz_name: str | None, now: datetime) -> datetime:
+    """그 시간대의 '오늘 0시'를 UTC로. 없거나 잘못된 이름이면 Asia/Seoul로 본다."""
+    tz = ZoneInfo(_CLEANUP_FALLBACK_TZ)
+    if tz_name:
+        try:
+            tz = ZoneInfo(tz_name)
+        except Exception:  # ZoneInfoNotFoundError·빈 문자열·경로 문자 등 — 기본값으로
+            pass
+    return now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+
+
+async def cleanup_notifications(db: asyncpg.Connection, now: datetime) -> int:
+    """대상자·연결된 보호자 기기 모두의 '오늘 로컬 0시' 중 가장 이른 시각보다 전에 만든 알림을 지운다."""
+    tz_names = [r["timezone"] for r in await db.fetch("SELECT DISTINCT timezone FROM devices")]
+    cutoffs = [local_midnight_utc(n, now) for n in tz_names]
+    result = await db.execute(
+        _CLEANUP_DELETE_SQL, tz_names, cutoffs, local_midnight_utc(None, now)
+    )
+    return int(result.split()[-1]) if result else 0
+
 
 async def job_cleanup_notifications() -> None:
-    """전날 알림 일괄 삭제 — notification_events는 대상자 기준이므로
-    대상자 기기 timezone 기준 자정 이전 알림 삭제."""
+    """15분마다 — 대상자·보호자 모두의 자정이 지난 알림 삭제."""
     async with get_sched_pool().acquire() as db:
-        # 대상자별 timezone 조회
-        rows = await db.fetch(
-            """SELECT DISTINCT ne.subject_user_id,
-                      COALESCE(d.timezone, 'Asia/Seoul') AS tz
-               FROM notification_events ne
-               LEFT JOIN devices d ON d.user_id = ne.subject_user_id"""
-        )
-        total_deleted = 0
-        for row in rows:
-            try:
-                tz = ZoneInfo(row["tz"])
-            except (ZoneInfoNotFoundError, Exception):
-                tz = ZoneInfo("Asia/Seoul")
-            midnight_local = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
-            midnight_utc = midnight_local.astimezone(timezone.utc)
-            result = await db.execute(
-                "DELETE FROM notification_events WHERE subject_user_id = $1 AND created_at < $2",
-                row["subject_user_id"], midnight_utc,
-            )
-            count = int(result.split()[-1]) if result else 0
-            total_deleted += count
-    logger.info(f"[자정 알림 정리] 삭제 완료 — {total_deleted}건")
+        deleted = await cleanup_notifications(db, datetime.now(timezone.utc))
+    if deleted:
+        logger.info(f"[알림 정리] 삭제 완료 — {deleted}건")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -888,8 +923,9 @@ def setup_scheduler() -> AsyncIOScheduler:
         "켜짐" if ENABLE_ANDROID_V2_TRIGGER else "꺼짐",
         "v2 지원 전 기기" if _android_v2_all_devices() else "시험 모드 기기만",
     )
-    scheduler.add_job(_singleton(LOCK_CLEANUP_NOTI)(job_cleanup_notifications), CronTrigger(hour=0, minute=0, timezone="Asia/Seoul"), id="cleanup_noti", replace_existing=True)
-    logger.info("스케줄러 등록: 알림 자정 정리 — 매일 00:00 KST")
+    # 40초: 0초(미수신·조기 미전송·v2)·15초(iOS 트리거) 잡과 겹치지 않게 한다.
+    scheduler.add_job(_singleton(LOCK_CLEANUP_NOTI)(job_cleanup_notifications), CronTrigger(minute="*/15", second=40), id="cleanup_noti", replace_existing=True)
+    logger.info("스케줄러 등록: 알림 정리 — 15분마다(대상자·보호자 모두 자정이 지난 알림)")
     scheduler.add_job(_singleton(LOCK_SUB_EXPIRE)(job_subscription_expire_check), CronTrigger(hour=0, minute=0, timezone="Asia/Seoul"), id="sub_expire", replace_existing=True)
     logger.info("스케줄러 등록: 구독 만료 체크 — 매일 00:00 KST")
     scheduler.add_job(_singleton(LOCK_CLEANUP_SUBJECTS)(job_cleanup_orphan_subjects), CronTrigger(hour=3, minute=0, timezone="Asia/Seoul"), id="cleanup_subjects", replace_existing=True)
