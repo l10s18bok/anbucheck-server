@@ -778,6 +778,7 @@ Response: 200 OK
 - 즉시 urgent 등급 경고 생성 (caution→warning→urgent 단계를 거치지 않음)
 - `alerts` 테이블에 `alert_level='urgent'`, `note='emergency_request'`로 저장 (위치 저장 안 함 — alerts는 활성 상태 추적 전용)
 - `notification_events` 테이블에 `message_key='emergency'`로 저장. `location` 필드 첨부 시 `location_lat/lng/accuracy/captured_at` 컬럼에 같이 기록 (모두 nullable, 권한 거부/GPS 실패 시 생략 가능)
+- ⚠️ **`captured_at`에 시간대(오프셋)가 없으면 버린다**(`LocationPayload._drop_naive`, 2026-12-08) — 1.3.8 이하 앱은 기기 현지 시각을 오프셋 없이 보내(`2026-12-08T13:10:46`) `TIMESTAMPTZ`에 UTC로 저장됐고, 보호자 지도의 수집 시각이 시간대만큼 늦게 보였다(KST +9시간). 시간대를 알 수 없으므로 `None`으로 두면 보호자 앱(1.3.8 포함)은 알림 수신 시각을 보여 준다. 1.3.9 앱부터 UTC(`…Z`)로 보낸다. 위치 공유(§4.7.1)도 같은 `LocationPayload`라 같은 규칙
 - **`message` 필드 처리 (방식 A — 대상자 육성 그대로)**: 서버가 공백 정규화(공백만이면 없는 것으로 간주) 후, 값이 있으면 `notification_events.message_params`에 `{"note": "<원문>"}`로 저장하고 **보호자 긴급 Push 본문(`body`)을 대상자 원문으로 치환**한다. 제목(`push_emergency_title`)은 로케일별 정형 문구를 유지하므로 긴급 상황임은 그대로 전달된다. 자유 입력 원문이므로 번역하지 않고 대상자가 쓴 언어 그대로 전 보호자에게 발송. 미입력 시 `message_params`는 NULL, Push 본문은 로케일별 `push_emergency_body`. `message_params.note`는 보호자 앱 알림 목록 카드에서도 원문으로 렌더링(위치와 별개, `DB 마이그레이션 불필요` — 기존 `message_params` JSON 컬럼 재사용)
 - 연결된 보호자 전원에게 긴급 Push 발송 (DND 무시, `asyncio.gather` 병렬). FCM `data` 필드에 `lat`/`lng`/`accuracy` 값이 있을 때만 문자열로 포함 — 보호자 앱이 이 값으로 지도 페이지 라우팅
 - 보호자 구독 만료와 무관하게 항상 발송
