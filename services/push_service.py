@@ -86,6 +86,7 @@ _LEVEL_LABELS = {
     "alert_cleared": "NORMAL",
     "auto_report": "NORMAL",
     "manual_report": "NORMAL",
+    "location_share": "LOCATION",
     "subscription_expired": "EXPIRED",
 }
 
@@ -674,6 +675,42 @@ async def push_alert_cleared(fcm_token: str, subject_user_id: int, sound: Option
         title=get_message(locale, "push_alert_cleared_title"),
         body=decorate_body(get_message(locale, "push_alert_cleared_body"), alias),
         data={"type": "alert_cleared", "subject_user_id": str(subject_user_id), "invite_code": invite_code or ""},
+        sound=sound,
+    )
+
+
+async def push_location_share(
+    fcm_token: str,
+    subject_user_id: int,
+    sound: Optional[str] = "default",
+    invite_code: str | None = None,
+    locale: str = "ko_KR",
+    alias: str | None = None,
+    lat: float | None = None,
+    lng: float | None = None,
+    accuracy: float | None = None,
+) -> bool:
+    """대상자가 안부 알림을 탭해 보낸 **현재 위치 공유** Push (긴급 아님).
+
+    탭하면 보호자 앱은 알림 목록으로 가고, 지도는 목록 카드의 [위치 보기]로 연다(긴급 위치와 같은 동선).
+    좌표는 목록이 서버에서 다시 읽으므로 data에는 참고용으로만 싣는다.
+    """
+    data: dict = {
+        "type": "location_share",
+        "subject_user_id": str(subject_user_id),
+        "invite_code": invite_code or "",
+    }
+    if lat is not None:
+        data["lat"] = str(round(lat, 6))
+    if lng is not None:
+        data["lng"] = str(round(lng, 6))
+    if accuracy is not None:
+        data["accuracy"] = str(round(accuracy, 2))
+    return await send_push(
+        fcm_token,
+        title=get_message(locale, "push_location_share_title"),
+        body=decorate_body(get_message(locale, "push_location_share_body"), alias),
+        data=data,
         sound=sound,
     )
 

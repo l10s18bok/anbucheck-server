@@ -38,7 +38,7 @@
 - 대상자-보호자 연결은 서버가 발급한 **고유 코드(invite_code)**로 매칭
 - DB가 유출되어도 개인 식별 불가 (device_id, invite_code, 보호자가 붙인 별칭만 존재)
 - 보호자가 대상자를 식별하기 위한 별칭은 **클라이언트 로컬이 원본**이며, 서버에는 **Push 렌더링용 사본**을 보관한다(`guardians.alias`, §4.4.1). 알림 트레이에 "삼촌 · …"처럼 누구의 알림인지 표시하려면 앱이 꺼져 있어도 OS가 그리는 알림에 이름이 들어가야 하고, 그 문구는 서버만 만들 수 있기 때문이다. 이는 **대상자의 실명이 아니라 보호자가 스스로 붙인 호칭**이고, 저장한 그 보호자에게만 되돌려 보내진다(다른 보호자·대상자에게 노출되지 않음)
-- **위치정보는 정기 heartbeat에서 수집하지 않음.** 대상자가 `POST /api/v1/emergency` 호출 시 사용자 동의 하에 lat/lng/accuracy를 1회 첨부할 수 있으며, 서버는 `notification_events` 테이블에만 저장하고 대상자 기기 타임존 자정 스케줄러가 다른 알림과 함께 일괄 삭제 (§4.7 / §6.4 참조). 긴급 요청 시 대상자가 다이얼로그에 직접 입력한 선택 메시지(`message`, 최대 100자)도 동일 정책 — `notification_events.message_params.note`에만 저장, 자정 정리 시 삭제, 미입력 시 없음 (자유 입력이므로 대상자 본인의 자발적 자기 진술)
+- **위치정보는 정기 heartbeat에서 수집하지 않음.** 대상자가 `POST /api/v1/emergency` 호출 시, 또는 안부 알림을 탭해 `POST /api/v1/location-share`를 보낼 때(§4.7.1) lat/lng/accuracy를 1회 첨부하며, 서버는 `notification_events` 테이블에만 저장하고 대상자 기기 타임존 자정 스케줄러가 다른 알림과 함께 일괄 삭제 (§4.7 / §6.4 참조). 긴급 요청 시 대상자가 다이얼로그에 직접 입력한 선택 메시지(`message`, 최대 100자)도 동일 정책 — `notification_events.message_params.note`에만 저장, 자정 정리 시 삭제, 미입력 시 없음 (자유 입력이므로 대상자 본인의 자발적 자기 진술)
 
 
 ### 1.5 수익 모델
@@ -219,6 +219,14 @@ heartbeat 수신 → last_seen 갱신
   ├─ 구독 활성 보호자 전원에게 긴급 Push 발송 (DND 무시, 구독 만료 보호자는 제외 — 의도)
   │   (message 있으면 Push 본문을 대상자 원문으로 치환, 제목은 로케일별 정형 유지)
   └─ 기존 카운터(suspicious_count, days_inactive) 변경하지 않음
+
+[대상자 위치 공유 (POST /api/v1/location-share) — 2026-12-07]
+대상자가 자기 안부 알림(전달 완료 → 바로 / 미전송 → 앱 다이얼로그 확인 후)을 탭 → 앱이 현재 위치 1회 획득 → 전송
+  ├─ ⚠️ 안부 보고가 아니다 — devices(last_seen·steps_delta·suspicious_count)·alerts를 건드리지 않음
+  │   (last_seen을 밀면 iOS 정각 트리거·Android v2 구제·+2h 미수신 체크가 그날 그 기기를 건너뛴다)
+  ├─ 연결 보호자 0명이면 저장·발송 없이 guardians=0 응답
+  ├─ notification_events: alert_level='info', message_key='location_share', location_* 저장(자정 삭제)
+  └─ 구독 활성 보호자에게 Push type='location_share'(정보 스위치·DND 따름, 만료 보호자 제외)
 ```
 
 - 경고는 **서버에서 직접 보호자 기기에 FCM Push**로 발송
@@ -316,12 +324,14 @@ server/
 │   ├── guardian_notification_settings.py  # GET/PUT /api/v1/guardian/notification-settings
 │   ├── notifications.py            # GET/DELETE /api/v1/notifications
 │   ├── emergency.py                # POST /api/v1/emergency (긴급 도움 요청)
+│   ├── location_share.py           # POST /api/v1/location-share (안부 알림 탭 위치 공유, 안부 보고 아님)
 │   └── iap_notification.py         # POST /api/v1/iap/google-notifications, /apple-notifications (RTDN 수신)
 ├── services/
 │   ├── user_service.py             # 사용자 등록, invite_code 생성
 │   ├── heartbeat_service.py        # heartbeat 비즈니스 로직
 │   ├── alert_service.py            # 경고 생성/클리어/보호자 Push 발송, DND 판정
 │   ├── emergency_service.py        # 긴급 도움 요청 처리 (즉시 urgent 경고 생성 + Push)
+│   ├── location_share_service.py   # 위치 공유 처리 (notification_events 저장 + info Push, devices 미변경)
 │   ├── subject_service.py          # 대상자-보호자 연결 관리
 │   ├── push_service.py             # 일반 Push 발송 (보호자 경고 알림)
 │   ├── subscription_service.py     # 구독 상태 관리 (영수증 검증 + DB 반영)
@@ -773,6 +783,33 @@ Response: 200 OK
 - 보호자 구독 만료와 무관하게 항상 발송
 - 클라이언트에서 확인 다이얼로그를 표시하여 오탐 방지
 - 위치·메시지 프라이버시: 정기 heartbeat에는 수집하지 않으며, 저장 범위는 `notification_events` 1곳, 보관 기간은 최대 24시간 (자정 정리 스케줄러가 삭제). 메시지는 대상자 **본인의 자발적 자기 진술**이며 서버가 능동 수집하는 개인정보가 아님
+
+
+### 4.7.1 위치 공유 (대상자 전용, 2026-12-07)
+```
+POST /api/v1/location-share
+Headers:
+  Authorization: Bearer <device_token>  (대상자 또는 G+S — require_subject_feature)
+Body:
+{
+  "device_id": "uuid-v4",
+  "location": {                    // 필수 — 위치가 이 요청의 전부다
+    "latitude": 37.5665,
+    "longitude": 126.9780,
+    "accuracy_meters": 12.5,       // optional
+    "captured_at": "2026-12-07T14:32:00+09:00"  // optional
+  }
+}
+Response: 200 OK
+{ "status": "ok", "guardians": 2 }   // 연결 보호자 수(구독 상태 무관). 0이면 저장·발송하지 않았다
+```
+
+- 대상자가 **자기 안부 알림을 탭**했을 때만 앱이 보낸다(앱 PRD-FrontEnd §2.5.3). 정기 heartbeat에는 위치를 싣지 않는다
+- ⚠️ **안부 보고가 아니다** — `devices`(last_seen 등)·`alerts`·`suspicious_count`를 갱신하지 않는다. 갱신하면 정시 트리거·미수신 체크가 그날 그 기기를 건너뛴다(§4.6 last_seen 규칙). 경고 해소도 하지 않는다
+- `notification_events`에 `alert_level='info'`, `message_key='location_share'`, `location_lat/lng/accuracy/captured_at` 저장 → 긴급 위치와 같이 **기기 로컬 자정 정리 때 삭제**
+- Push: `push_service.push_location_share` — type `location_share`, 제목 `push_location_share_title`, 본문 `push_location_share_body`(앱 `noti_location_share_body`와 같은 글자), 별칭은 본문 앞 ` · `. data에 lat/lng/accuracy(참고용 — 목록이 서버에서 다시 읽는다). `info` 등급이라 보호자 '정보' 스위치·DND를 따른다
+- 응답 `guardians`는 **연결 보호자 수**다(구독 만료 포함) — 만료 보호자만 있는 상태를 대상자에게 드러내지 않으려고 구독으로 거르지 않는다. 0이면 앱이 "연결된 보호자가 없다"고 안내한다
+- 앱 탭 진입이 사용자 동작 1회라 서버 측 빈도 제한은 두지 않는다
 
 
 ### 4.8 구독 상태 확인 (보호자용) 
@@ -2586,6 +2623,7 @@ CMD ["python", "main.py"]
 | `/api/v1/admin/app-version` | PUT | 앱 버전 설정 (Admin, Postman용) |
 | `/api/v1/admin/app-version` | GET | 앱 버전 설정 조회 (Admin, Postman용) |
 | `/api/v1/emergency` | POST | 긴급 도움 요청 (대상자 → 보호자 전원 즉시 urgent Push, 에스컬레이션 독립. body.location optional: lat/lng/accuracy/captured_at 첨부 시 `notification_events`에 저장 + FCM data에 포함. body.message optional(max 100): `message_params.note` 저장 + Push 본문을 대상자 원문으로 치환) |
+| `/api/v1/location-share` | POST | 위치 공유 (대상자·G+S가 안부 알림 탭 시 현재 위치만 전송. body.location 필수. 안부 보고 아님 — devices·alerts 미변경. `notification_events`(info, `location_share`) 저장 + 활성 보호자 Push. 응답 `guardians`=연결 보호자 수) |
 | `/api/v1/iap/google-notifications` | POST | Google Play RTDN 수신 (Pub/Sub Push OIDC JWT 인증, device_token 미사용) |
 | `/api/v1/iap/apple-notifications` | POST | Apple S2S Notifications V2 수신 (JWS 서명 검증, device_token 미사용) |
 | `/health` | GET | 헬스체크 |
