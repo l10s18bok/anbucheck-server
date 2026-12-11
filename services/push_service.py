@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Awaitable, Callable, Optional
 
-from i18n.messages import append_activity, get_message, get_steps_message
+from i18n.messages import activity_body, get_message, get_steps_message
 from services.alias import clean_alias
 
 logger = logging.getLogger(__name__)
@@ -588,8 +588,9 @@ async def push_resolved(fcm_token: str, subject_user_id: int, sound: Optional[st
     if steps is not None and steps > 0:
         body = get_steps_message(locale, steps)
     else:
-        # 걸음수 비공개 대상자: 정형 문구 뒤에 "활동량: 활동적"(activity=None이면 정형 문구 그대로)
-        body = append_activity(locale, get_message(locale, "push_resolved_body"), activity)
+        # 걸음수 비공개 대상자: 본문 전체를 "오늘 활동량 : 활동적" 한 줄로(그날 걸음수 등급, 2026-12-11).
+        # 등급이 없으면(activity=None) 정형 문구 그대로.
+        body = activity_body(locale, activity) or get_message(locale, "push_resolved_body")
     return await send_push(
         fcm_token,
         title=get_message(locale, "push_resolved_title"),
@@ -635,8 +636,9 @@ async def push_auto_report(fcm_token: str, subject_user_id: int, sound: Optional
     if steps is not None and steps > 0:
         body = get_steps_message(locale, steps)
     else:
-        # 걸음수 비공개 대상자: 정형 문구 뒤에 "활동량: 활동적"(activity=None이면 정형 문구 그대로)
-        body = append_activity(locale, get_message(locale, "push_auto_report_body"), activity)
+        # 걸음수 비공개 대상자: 본문 전체를 "오늘 활동량 : 활동적" 한 줄로(그날 걸음수 등급, 2026-12-11).
+        # 등급이 없으면(activity=None) 정형 문구 그대로.
+        body = activity_body(locale, activity) or get_message(locale, "push_auto_report_body")
     return await send_push(
         fcm_token,
         title=get_message(locale, "push_auto_report_title"),

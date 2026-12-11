@@ -288,45 +288,58 @@ def test_subjects_list_carries_share_steps():
     run(body)
 
 
-# ─────────────── 비공개 대상자 Push의 활동량 라벨 (7일 평균 = 보호자 카드와 같은 규칙) ───────────────
+# ─────────────── 비공개 대상자 Push의 활동량 (그날 걸음수 기준, 2026-12-11) ───────────────
 
-from services.activity_level import activity_tier
-from i18n.messages import MESSAGES, append_activity
+from services.activity_level import daily_activity_tier
+from i18n.messages import MESSAGES, activity_body
 
 
 @pytest.mark.parametrize("steps,tier", [
-    ([None] * 5 + [9000, 9000], None),                 # 유효 2일 → 수집 중
-    ([None] * 4 + [0, 0, 0], "needs_exercise"),        # 0은 유효값(앱과 같음)
-    ([None] * 4 + [6000, 6000, 6000], "very_active"),  # 경계 6000 포함
-    ([5999] * 7, "active"),
-    ([3000] * 7, "active"),                            # 경계 3000 포함
-    ([2999] * 7, "needs_exercise"),
+    (None, None),             # 권한 거부 — 라벨 없음
+    (0, None),                # 0보 — 라벨 없음(공개 대상자 > 0 가드와 같음)
+    (1, "needs_exercise"),
+    (2999, "needs_exercise"),
+    (3000, "active"),         # 경계 3000 포함(앱 카드와 같은 기준값)
+    (5999, "active"),
+    (6000, "very_active"),    # 경계 6000 포함
 ])
-def test_activity_tier_matches_the_app_card_rule(steps, tier):
-    assert activity_tier(steps) == tier
+def test_daily_activity_tier_uses_the_app_thresholds(steps, tier):
+    assert daily_activity_tier(steps) == tier
 
 
 def test_every_locale_has_the_activity_labels():
     for loc, msgs in MESSAGES.items():
-        for k in ("activity_prefix", "activity_very_active", "activity_active", "activity_needs_exercise"):
+        for k in ("activity_today_prefix", "activity_very_active", "activity_active", "activity_needs_exercise"):
             assert msgs.get(k), f"{loc} {k} 누락"
+        assert "activity_prefix" not in msgs, f"{loc} 옛 키 activity_prefix가 남아 있다"
 
 
 @pytest.mark.parametrize("loc,expected", [
-    ("ko_KR", "보호 대상자의 안부 확인이 정상 수신되었습니다. 활동량 : 활동적"),
-    ("en_US", "Your loved one's wellness check came in as usual. Activity: Active"),
-    ("ja_JP", "見守られる方の安否確認を正常に受信しました。活動量：活発"),
-    ("zh_TW", "已正常收到被守護者的平安訊息。活動量：活躍"),
-    ("fr_FR", "Les nouvelles de votre proche sont bien arrivées. Activité\u00a0: Active"),
-    ("th_TH", "ได้รับการแจ้งว่าสบายดีจากผู้ได้รับการดูแลตามปกติแล้ว ระดับการเคลื่อนไหว: สูง"),
+    ("ko_KR", "오늘 활동량 : 활동적"),
+    ("en_US", "Today's activity: Active"),
+    ("ja_JP", "今日の活動量：活発"),
+    ("zh_TW", "今日活動量：活躍"),
+    ("fr_FR", "Activité du jour\u00a0: Active"),
+    ("ar_SA", "نشاط اليوم: مرتفع"),
 ])
-def test_append_activity_follows_the_app_label_separator(loc, expected):
-    from i18n.messages import get_message
-    assert append_activity(loc, get_message(loc, "push_auto_report_body"), "active") == expected
+def test_activity_body_follows_the_app_label_separator(loc, expected):
+    assert activity_body(loc, "active") == expected
 
 
-def test_no_tier_keeps_the_body_untouched():
-    assert append_activity("ko_KR", "본문.", None) == "본문."
+def test_no_tier_gives_no_activity_body():
+    assert activity_body("ko_KR", None) is None
+    assert activity_body("ko_KR", "unknown") is None
+
+
+def test_private_subject_body_is_the_activity_line_with_alias():
+    """비공개 대상자: 정형 문구를 빼고 본문 전체가 활동량 한 줄 — 별칭은 앞에 ` · `로."""
+    async def body():
+        with _Capture() as cap:
+            await push_service.push_auto_report("tok", 1, steps=None, activity="active", alias="엄마")
+            await push_service.push_resolved("tok", 1, steps=None, activity="needs_exercise")
+        assert cap.calls[0]["body"] == "엄마 · 오늘 활동량 : 활동적"
+        assert cap.calls[1]["body"] == "오늘 활동량 : 운동 필요"
+    asyncio.run(body())
 
 
 def test_steps_win_over_activity_for_public_subjects():
@@ -339,15 +352,15 @@ def test_steps_win_over_activity_for_public_subjects():
 
 
 @pg
-def test_private_subject_auto_report_carries_the_7_day_activity_label():
+def test_private_subject_auto_report_carries_todays_activity():
     from tests.test_schedule_claim_pg import run
 
     async def body(database):
-        # (7000×6 + 4321) / 7 ≈ 6617 → 아주 활동적
+        # 오늘 4321보 → 활동적. 7일 평균(≈6617, 아주 활동적)이 아니라 그날 값이다.
         calls = await _scenario(database, key_fn=lambda d: f"{d}_20:00", steps=4321,
                                 share_steps=False, with_alert=False, past_steps=[7000] * 6)
         auto = [c for c in calls if c["type"] == "auto_report"]
-        assert auto[0]["body"] == "보호 대상자의 안부 확인이 정상 수신되었습니다. 활동량 : 아주 활동적"
+        assert auto[0]["body"] == "오늘 활동량 : 활동적"
     run(body)
 
 
@@ -356,16 +369,16 @@ def test_private_subject_resolved_push_carries_the_activity_label():
     from tests.test_schedule_claim_pg import run
 
     async def body(database):
-        # (1000×6 + 500) / 7 ≈ 929 → 운동 필요
-        calls = await _scenario(database, key_fn=lambda d: f"{d}_20:00", steps=500,
+        # 오늘 6500보 → 아주 활동적. 7일 평균(≈1786, 운동 필요)이 아니라 그날 값이다.
+        calls = await _scenario(database, key_fn=lambda d: f"{d}_20:00", steps=6500,
                                 share_steps=False, past_steps=[1000] * 6)
-        assert _resolved(calls)["body"] == "보호 대상자의 안부가 정상적으로 확인되었습니다. 활동량 : 운동 필요"
+        assert _resolved(calls)["body"] == "오늘 활동량 : 아주 활동적"
     run(body)
 
 
 @pg
 def test_private_subject_with_zero_steps_today_gets_no_label():
-    """걸음수를 싣는 조건과 같다 — 오늘 0보(권한 거부·센서 없음 포함)면 조회도 라벨도 없다."""
+    """걸음수를 싣는 조건과 같다 — 오늘 0보(권한 거부·센서 없음 포함)면 라벨 없이 정형 문구."""
     from tests.test_schedule_claim_pg import run
 
     async def body(database):

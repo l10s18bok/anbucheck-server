@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from i18n.messages import get_message
 from services import alert_service, push_service
 from services.alert_service import get_guardian_settings, should_send, should_push
+from services.activity_level import daily_activity_tier
 from services.heartbeat_keys import is_backfill, is_recovery_key
 from services.timezone_sync import validated_new_timezone
 
@@ -144,7 +145,7 @@ async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict)
     # 기기 정보 조회
     device = await db.fetchrow(
         "SELECT d.id, d.suspicious_count, d.heartbeat_hour, d.heartbeat_minute, d.last_seen, d.last_steps, d.timezone, "
-        "u.share_steps, u.created_at AS user_created_at FROM devices d JOIN users u ON u.id = d.user_id "
+        "u.share_steps FROM devices d JOIN users u ON u.id = d.user_id "
         "WHERE d.user_id = $1 AND d.device_id = $2",
         user_id, device_id,
     )
@@ -505,14 +506,12 @@ async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict)
             # 같은 날 안부라면 보호자에게 가장 구체적인 안심 신호가 걸음수이고, 아래에서 auto_report가
             # 생략되므로 이 푸시가 그날 걸음수가 담길 유일한 푸시다. 회복 전송(걸음수 없음)과
             # 지난 기록 보정(어제 걸음수)은 여기로 오지 않거나 steps가 None이다.
-            # 걸음수 비공개 대상자는 걸음수 대신 **활동량 등급**("활동량: 활동적")을 본문 뒤에 붙인다 —
-            # 보호자 카드와 같은 7일 평균 규칙(services/activity_level.py). 걸음수를 싣는 조건과 같게
-            # 오늘의 정시 전송 + 걸음수 > 0일 때만 조회한다(공개 대상자·회복·0보·권한 거부는 조회 0회).
+            # 걸음수 비공개 대상자는 걸음수 대신 **그날 활동량 등급**으로 본문을 바꾼다("오늘 활동량 : 활동적",
+            # services/activity_level.py — 2026-12-11부터 그날 걸음수 기준, 보호자 카드는 7일 평균 그대로).
+            # 걸음수를 싣는 조건과 같게 오늘의 정시 전송 + 걸음수 > 0일 때만(회복·0보·권한 거부는 정형 문구).
             activity = None
-            if (not device["share_steps"]) and is_todays_report and steps_delta is not None and steps_delta > 0:
-                activity = await _activity_tier_for_push(
-                    db, device_id, device_tz_name, device["user_created_at"],
-                )
+            if (not device["share_steps"]) and is_todays_report:
+                activity = daily_activity_tier(steps_delta)
             resolved_levels = await alert_service.resolve_active_alerts(
                 db, user_id, include_emergency=True,
                 steps=push_steps if is_todays_report else None,
@@ -641,27 +640,6 @@ async def _send_battery_low_to_guardians(db: asyncpg.Connection, user_id: int) -
         db, guardians, "info",
         lambda token, locale, alias: push_service.push_battery_low(token, user_id, invite_code=invite_code, locale=locale, alias=alias),
     )
-
-
-async def _activity_tier_for_push(
-    db: asyncpg.Connection, device_id: str, tz_name: str | None, user_created_at,
-) -> str | None:
-    """걸음수 비공개 대상자의 Push용 활동량 등급. 실패하면 None(라벨 없이 기존 문구) — 안부 처리를 막지 않는다.
-
-    `/subjects`의 weekly_steps와 **같은 함수·같은 7일**로 계산해 보호자 카드 라벨과 같은 값이 나온다.
-    오늘 기록은 이 시점에 이미 heartbeat_logs에 들어가 있다(INSERT 뒤에 호출된다).
-    """
-    from services.activity_level import activity_tier
-    from services.subject_service import get_step_history
-    try:
-        steps = await get_step_history(
-            db, device_id=device_id, tz_name=tz_name or "Asia/Seoul",
-            user_created_at=user_created_at, days=7,
-        )
-        return activity_tier(steps)
-    except Exception as e:
-        logger.warning(f"[activity tier] 계산 실패 — 라벨 없이 발송 device_id={device_id}: {e}")
-        return None
 
 
 async def _send_auto_report_to_guardians(
