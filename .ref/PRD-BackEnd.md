@@ -197,7 +197,7 @@ heartbeat 수신 → last_seen 갱신
 [heartbeat 미수신 시 (기기별 고정 시각 + 2시간 경과 시 체크)]
 지정 시각 + 2시간 내 미수신 대상자 감지 (기본: 18:00 → 20:00 체크)
   ├─ 보호자 구독 만료 → 알림 미발송 (heartbeat는 계속 수신)
-  ├─ battery_level < 20% → 정보 등급 1회 발송 후 종료 (이후 상향 없음)
+  ├─ battery_level < 20% → 첫 미수신일만 정보 등급(방전 추정) 발송, 둘째 날부터 아래 등급으로 상향 (2026-12-14)
   │   ※ battery_level이 NULL(모름)이면 이 분기를 건너뛰고 아래 미수신 판정으로 간다
   └─ 누적 미수신 횟수 기반 (기존 활성 경고 상태로 결정):
       ├─ 활성 경고 없음   → 1회 미수신 → 주의 등급
@@ -1718,7 +1718,7 @@ CREATE TABLE IF NOT EXISTS alerts (
                         -- cleared/resolved/false_alarm 확정 시 행 즉시 삭제 (이력 미보관)
     days_inactive       INTEGER NOT NULL DEFAULT 1,
     last_seen_at        TIMESTAMPTZ NOT NULL,
-    push_count          INTEGER NOT NULL DEFAULT 0,        -- 발송된 Push 횟수 (최대 5회)
+    push_count          INTEGER NOT NULL DEFAULT 0,        -- 긴급이 이어진 날 수(기록용, 발송 제한 없음 — 2026-12-14)
     last_push_at        TIMESTAMPTZ,                       -- 마지막 Push 발송 시각
     resolved_at         TIMESTAMPTZ,
     note                TEXT,
@@ -2046,7 +2046,12 @@ Nms`, 기기별로는 `send_push`가 `subject_safety_net (토큰 앞 10자)`를 
 
 4. 등급 판정 (누적 미수신 횟수 기반):
    a. battery_level < 20%
-      → 정보 등급 1회 발송 후 종료 (이후 상향 없음, 소리 없음)
+      → **첫 미수신일만** 정보 등급 '배터리 방전 추정'(소리 없음) 발송 후 종료
+      → **둘째 날부터는 b~e 사다리**(주의 → 경고 → 긴급)로 오른다. 첫날 여부는 마지막 안부가
+        어제인지로 본다. 일수(days_inactive, 긴급 본문의 "N일간")는 방전을 알린 첫날도 센다
+      → ⚠️ 정보 등급에서 끝내는 예전 동작으로 되돌리지 말 것(2026-12-14) — 배터리가 부족한 채 안부가
+        끊기면 며칠이 지나도 보호자에게 경고가 가지 않았다(배터리 부족 heartbeat가 정보 경고를 이미
+        만들어 둔 경우엔 방전 알림조차 안 갔다)
       → ⚠️ battery_level이 NULL이면 이 분기를 **건너뛴다** — 모름은 0%가 아니다. `or 0`으로 읽으면
         실제로 안부가 끊긴 날 '배터리 방전 추정 (0%)'만 나가고 사다리가 멈춘다(§4.6, 2026-10-10 수정)
       → heartbeat 수신 시 자동 해소
@@ -2061,17 +2066,18 @@ Nms`, 기기별로는 `send_push`가 `subject_safety_net (토큰 앞 10자)`를 
       → 긴급 등급: "즉시 확인이 필요합니다"
 
    e. urgent 활성 (긴급 지속)
-      → 긴급 반복: days_inactive 증가, push_count 증가, Push 발송은 최대 5회까지
+      → 긴급 반복: days_inactive 증가, **매일 Push 발송 — 횟수 제한 없음**(2026-12-14, 예전엔 5회까지라
+        9일째부터 조용히 멈췄다). 멈추는 조건: 안부 재개 / 보호자 확인 완료 / 구독·무료 체험 종료
 
 5. DND(방해금지) 설정 반영:
    - 보호자별 DND 시간대 설정 가능 (기본 OFF)
    - 긴급 등급은 DND 무관하게 항상 발송
 
 6. 경고 반복 정책:
-   - 정보 등급: 1회 발송, 이후 상향 없음
+   - 정보 등급(배터리 방전 추정): 첫 미수신일 1회 발송, 다음 날도 미수신이면 주의 등급부터 상향
    - 주의 등급: 1회 발송
    - 경고 등급: 1~2회 다음날 재발송 → 3회 이상 긴급 상향
-   - 긴급 등급: 보호자 확인까지 매일 반복 (종료 없음)
+   - 긴급 등급: 보호자 확인까지 매일 반복 (종료 없음 — 구독·무료 체험이 유효한 동안)
 
 7. 보호자 Push 병렬 발송 (alert_service.send_alert_to_guardians):
    - 경고 등급 판정 후 연결된 보호자 전체에 Push 발송 시 `asyncio.gather + asyncio.to_thread` 패턴

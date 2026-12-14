@@ -265,23 +265,35 @@ async def _process_missed_heartbeat(db: asyncpg.Connection, row: dict) -> None:
 
     invite_code = await _get_invite_code(db, user_id)
 
-    # 1. 배터리 < 20% → 정보 등급 1회 발송 후 종료
-    if battery_level is not None and battery_level < 20:
+    # 1. 마지막 배터리 < 20% → **첫 미수신일만** '배터리 방전 추정'을 알리고, 둘째 날부터는 아래 사다리로 오른다.
+    #
+    # ⚠️ 정보 등급에서 끝내지 말 것(2026-12-14). 예전엔 정보 경고가 하나라도 있으면 아무것도 보내지 않고
+    # return해서, 배터리가 부족한 채 안부가 끊긴 대상자는 며칠이 지나도 보호자에게 주의·경고·긴급이 가지
+    # 않았다(배터리 부족 heartbeat가 정보 경고를 이미 만들어 두므로 방전 알림조차 안 갔다). 충전을 잊은
+    # 것이라면 하루면 돌아온다 — 이틀째부터는 배터리로 설명하지 않는다.
+    #
+    # 첫날인지는 경고 유무가 아니라 **마지막 안부 날짜**로 본다(어제 안부가 있었으면 첫날) — 보호자가 확인
+    # 완료로 경고를 지워도 방전 알림으로 되돌아가지 않는다. local_midnight가 없는 호출은 첫날로 본다.
+    battery_low = battery_level is not None and battery_level < 20
+    midnight = row.get("local_midnight")
+    if battery_low and (midnight is None or last_seen_dt >= midnight - timedelta(days=1)):
         if not await has_active_alert(db, user_id, "info"):
             await create_alert(db, user_id, "info", last_seen_dt)
-            await _save_notification_event(
-                db, user_id, invite_code,
-                "info",
-                get_message("ko_KR", "push_battery_dead_title"),
-                get_message("ko_KR", "push_battery_dead_body", battery_level=battery_level),
-                message_key="battery_dead",
-                message_params={"battery_level": battery_level},
-            )
-            await _push_to_guardians(
-                db, guardians, "info",
-                lambda token, locale, alias: push_battery_dead(token, user_id, battery_level, invite_code=invite_code, locale=locale, alias=alias),
-            )
+        await _save_notification_event(
+            db, user_id, invite_code,
+            "info",
+            get_message("ko_KR", "push_battery_dead_title"),
+            get_message("ko_KR", "push_battery_dead_body", battery_level=battery_level),
+            message_key="battery_dead",
+            message_params={"battery_level": battery_level},
+        )
+        await _push_to_guardians(
+            db, guardians, "info",
+            lambda token, locale, alias: push_battery_dead(token, user_id, battery_level, invite_code=invite_code, locale=locale, alias=alias),
+        )
         return
+    # 방전을 알린 첫날만큼 일수를 더한다 — 긴급 본문의 "N일간"이 실제보다 하루 적어지지 않게.
+    skipped = 1 if battery_low else 0
 
     # 2. 누적 미수신 등급 판정
     has_urgent  = await has_active_alert(db, user_id, "urgent")
@@ -292,22 +304,23 @@ async def _process_missed_heartbeat(db: asyncpg.Connection, row: dict) -> None:
         await _escalate_urgent_if_needed(db, user_id, last_seen_dt, guardians, invite_code)
 
     elif has_warning:
-        await create_alert(db, user_id, "urgent", last_seen_dt, days_inactive=3)
+        urgent_days = 3 + skipped
+        await create_alert(db, user_id, "urgent", last_seen_dt, days_inactive=urgent_days)
         await _save_notification_event(
             db, user_id, invite_code,
             "urgent",
             get_message("ko_KR", "push_urgent_title"),
-            get_message("ko_KR", "push_urgent_body", days=3),
+            get_message("ko_KR", "push_urgent_body", days=urgent_days),
             message_key="urgent",
-            message_params={"days": 3},
+            message_params={"days": urgent_days},
         )
         await _push_to_guardians(
             db, guardians, "urgent",
-            lambda token, locale, alias: push_urgent(token, user_id, days=3, invite_code=invite_code, locale=locale, alias=alias),
+            lambda token, locale, alias: push_urgent(token, user_id, days=urgent_days, invite_code=invite_code, locale=locale, alias=alias),
         )
 
     elif has_caution:
-        await create_alert(db, user_id, "warning", last_seen_dt, days_inactive=2)
+        await create_alert(db, user_id, "warning", last_seen_dt, days_inactive=2 + skipped)
         await _save_notification_event(
             db, user_id, invite_code,
             "warning",
@@ -321,7 +334,7 @@ async def _process_missed_heartbeat(db: asyncpg.Connection, row: dict) -> None:
         )
 
     else:
-        await create_alert(db, user_id, "caution", last_seen_dt)
+        await create_alert(db, user_id, "caution", last_seen_dt, days_inactive=1 + skipped)
         await _save_notification_event(
             db, user_id, invite_code,
             "caution",
@@ -342,16 +355,20 @@ async def _escalate_urgent_if_needed(
     guardians: list,
     invite_code: str | None = None,
 ) -> None:
-    """긴급 등급 기존 경고 업데이트 + push_count < 5이면 푸시 발송"""
+    """긴급이 이어지는 날 — 일수를 올리고 **매일** 푸시를 보낸다.
+
+    ⚠️ 횟수 제한을 다시 넣지 말 것(2026-12-14). 예전엔 5번까지만 보내 9일째부터 조용히 멈췄고, 보호자는
+    해결된 것으로 오해할 수 있었다. 멈추는 조건은 셋뿐이다 — 안부가 다시 옴 / 보호자가 확인 완료를 누름 /
+    구독·무료 체험이 끝남(`_get_active_guardians`가 거른다). push_count는 기록용으로만 남긴다.
+    """
     from services.push_service import push_urgent_secondary
     row = await db.fetchrow(
         """UPDATE alerts SET days_inactive = days_inactive + 1, push_count = push_count + 1
            WHERE subject_user_id = $1 AND alert_level = 'urgent' AND status = 'active'
-           RETURNING days_inactive, push_count""",
+           RETURNING days_inactive""",
         user_id,
     )
     days = row["days_inactive"] if row else 0
-    push_count = row["push_count"] if row else 0
 
     await _save_notification_event(
         db, user_id, invite_code,
@@ -361,12 +378,10 @@ async def _escalate_urgent_if_needed(
         message_key="urgent",
         message_params={"days": days},
     )
-    # 푸시 발송은 최대 5회까지만
-    if push_count <= 5:
-        await _push_to_guardians(
-            db, guardians, "urgent",
-            lambda token, locale, alias, d=days: push_urgent_secondary(token, user_id, days=d, invite_code=invite_code, locale=locale, alias=alias),
-        )
+    await _push_to_guardians(
+        db, guardians, "urgent",
+        lambda token, locale, alias, d=days: push_urgent_secondary(token, user_id, days=d, invite_code=invite_code, locale=locale, alias=alias),
+    )
 
 
 # ─────────────────────────────────────────────────────────────

@@ -215,7 +215,8 @@ def test_private_subject_resolved_push_has_no_steps():
 
     async def body(database):
         calls = await _scenario(database, key_fn=lambda d: f"{d}_20:00", steps=8390, share_steps=False)
-        assert _resolved(calls)["body"] == get_message("ko_KR", "push_resolved_body")
+        assert _resolved(calls)["body"] == "오늘 활동량 : 아주 활동적"
+        assert "8,390" not in _resolved(calls)["body"]
     run(body)
 
 
@@ -229,7 +230,7 @@ def test_private_subject_auto_report_has_no_steps_but_the_steps_card_is_still_sa
                                 share_steps=False, with_alert=False, out=out)
         auto = [c for c in calls if c["type"] == "auto_report"]
         assert len(auto) == 1
-        assert auto[0]["body"] == get_message("ko_KR", "push_auto_report_body")
+        assert auto[0]["body"] == "오늘 활동량 : 활동적"
         assert "4,321" not in auto[0]["body"]
         assert "steps" in out["keys"], "카드는 저장한다 — 보호자 앱이 숨긴다(다시 공개 시 표시)"
     run(body)
