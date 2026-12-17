@@ -474,7 +474,7 @@ def test_unknown_or_expired_link(monkeypatch):
         assert await page("POST", "/c/nothing") == (410, "안부 사용할 수 있는 기간이 지난 링크입니다.")
         assert await page("GET", "/c/nothing", "de;q=0.8") == (410, "Anbu Dieser Link ist abgelaufen.")
         assert await page("GET", "/c/nothing", "") == (410, "Anbu This link has expired.")
-        await db.execute("UPDATE self_care_links SET expires_at = NOW()")
+        await db.execute("UPDATE self_care_links SET expires_at = NOW() - interval '1 minute'")
         assert (await page("GET", path))[0] == (await page("POST", path))[0] == 410
         monkeypatch.setenv("SELF_CARE_ENABLED", "")
         assert (await page("GET", path))[0] == 404
