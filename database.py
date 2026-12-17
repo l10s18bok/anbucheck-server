@@ -668,6 +668,88 @@ CREATE TABLE IF NOT EXISTS trial_grants (
     stored = ", ".join(f"{r['source']}={r['n']}" for r in counts) or "없음"
     logger.info(f"[trial_grants] 이관 후보 {len(rows)}건 / 현재 보관 {stored}")
 
+    await _create_self_care_tables(conn)
+
+
+async def _create_self_care_tables(conn: asyncpg.Connection) -> None:
+    """나를 위한 안부(셀프케어) 표. 기능이 꺼져 있어도 만든다(탈퇴·인원 세기가 읽는다).
+
+    ⚠️ users를 가리키는 표는 모두 ON DELETE CASCADE(메일 기록만 SET NULL)다. 빼면 등록한 사람의 탈퇴가 500이 된다.
+    *_enc 칸은 services/self_care_crypto.py의 암호문이다 — 이메일·닉네임·글·위치를 평문으로 넣지 말 것.
+    """
+    await conn.execute("""
+CREATE TABLE IF NOT EXISTS self_care (
+    user_id            INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    status             TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused')),
+    profile_enc        TEXT,
+    locale             TEXT NOT NULL,
+    email_verified_at  TIMESTAMPTZ,
+    last_location_enc  TEXT,
+    include_location   BOOLEAN NOT NULL DEFAULT TRUE,
+    contact_after_days SMALLINT CHECK (contact_after_days BETWEEN 2 AND 90),
+    last_proof_at      TIMESTAMPTZ NOT NULL,
+    missed_days        SMALLINT NOT NULL DEFAULT 0,
+    last_counted_date  DATE,
+    contact_due_at     TIMESTAMPTZ,
+    contact_sent_at    TIMESTAMPTZ,
+    consent_version    INTEGER,
+    consent_at         TIMESTAMPTZ,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)
+""")
+    # 연락받을 분(한 사람이 최대 5줄). 0줄이면 다른 사람에게 연락하지 않는 사람(solo)이고 profile_enc·날짜도 NULL이다.
+    await conn.execute("""
+CREATE TABLE IF NOT EXISTS self_care_contacts (
+    id         SERIAL PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES self_care(user_id) ON DELETE CASCADE,
+    position   SMALLINT NOT NULL,
+    method     TEXT NOT NULL,
+    value_enc  TEXT NOT NULL,
+    country    TEXT,
+    status     TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'refused')),
+    status_at  TIMESTAMPTZ
+)
+""")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_self_care_contacts_user ON self_care_contacts (user_id)")
+    # 받지 않겠다고 한 곳 — self_care가 아니라 users를 가리킨다. 그만뒀다가 다시 등록해도 보내지 않으려고 따로 둔다.
+    await conn.execute("""
+CREATE TABLE IF NOT EXISTS self_care_refusals (
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    value_hash TEXT NOT NULL,
+    refused_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, value_hash)
+)
+""")
+    # 보낸 메일 기록. dedupe_key가 같은 메일은 한 번만 보낸다. 탈퇴해도 남기는 이유는 하루 발송 횟수다 —
+    # 탈퇴와 가입을 되풀이해 남의 주소로 인증번호를 계속 보내는 것을 to_hash로 막는다(이틀 뒤 정리).
+    await conn.execute("""
+CREATE TABLE IF NOT EXISTS self_care_messages (
+    id           SERIAL PRIMARY KEY,
+    user_id      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    kind         TEXT NOT NULL,
+    channel      TEXT NOT NULL,
+    to_hash      TEXT,
+    dedupe_key   TEXT NOT NULL UNIQUE,
+    provider_id  TEXT,
+    status       TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'failed')),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)
+""")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_self_care_messages_user ON self_care_messages (user_id, created_at)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_self_care_messages_to ON self_care_messages (to_hash, created_at)")
+    # 내 이메일 인증번호 — 한 사람에 마지막 1건. 주소와 번호는 해시로만 둔다.
+    await conn.execute("""
+CREATE TABLE IF NOT EXISTS self_care_email_codes (
+    user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    email_hash TEXT NOT NULL,
+    code_hash  TEXT NOT NULL,
+    attempts   SMALLINT NOT NULL DEFAULT 0,
+    sent_at    TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL
+)
+""")
+
 
 async def close_pool() -> None:
     global _pool, _sched_pool

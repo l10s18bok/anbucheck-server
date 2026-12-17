@@ -11,7 +11,7 @@ from services.scheduler import setup_scheduler
 from routers import user, heartbeat, subject, alert, device, app_version, subscription, admin_diag
 from routers import admin_android_v2
 from routers import guardian_notification_settings, notifications
-from routers import emergency, iap_notification, location_share
+from routers import emergency, iap_notification, location_share, self_care
 
 logging.basicConfig(
     level=logging.INFO,
@@ -87,6 +87,7 @@ app.include_router(guardian_notification_settings.router)
 app.include_router(notifications.router)
 app.include_router(emergency.router)
 app.include_router(location_share.router)
+app.include_router(self_care.router)
 app.include_router(iap_notification.router)
 
 

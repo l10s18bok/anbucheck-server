@@ -530,6 +530,11 @@ async def job_cleanup_old_logs() -> None:
         await db.execute(
             "DELETE FROM rate_limits WHERE window_start < NOW() - INTERVAL '1 hour'"
         )
+        # 셀프케어 메일 기록 — 인증번호와 탈퇴한 사람의 것은 하루 발송 횟수를 세는 동안만 남긴다.
+        await db.execute(
+            """DELETE FROM self_care_messages
+                WHERE (kind = 'verify' OR user_id IS NULL) AND created_at < NOW() - INTERVAL '2 days'"""
+        )
         # Android FCM v2 ③ 자동 제외 7일 만료 — 실패해도 로그 정리는 이미 끝났다.
         try:
             from services.android_v2 import expire_exclusions

@@ -18,6 +18,15 @@ async def get_max_subjects(db: asyncpg.Connection, guardian_user_id: int) -> int
     return value if value is not None else 5
 
 
+async def count_used_slots(db: asyncpg.Connection, guardian_user_id: int) -> int:
+    """등록 인원 — 연결된 대상자 + "나를 위한 안부"에 등록한 나(1명)."""
+    return await db.fetchval(
+        """SELECT (SELECT count(*) FROM guardians WHERE guardian_user_id = $1)
+                + (SELECT count(*) FROM self_care WHERE user_id = $1)""",
+        guardian_user_id,
+    )
+
+
 async def link_subject(db: asyncpg.Connection, guardian_user_id: int, invite_code: str) -> dict:
     # invite_code로 대상자 조회 (role 무관 — G+S도 대상자 기능 활성화 가능)
     subject = await db.fetchrow(
@@ -45,13 +54,9 @@ async def link_subject(db: asyncpg.Connection, guardian_user_id: int, invite_cod
     if existing is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="이미 연결된 대상자입니다")
 
-    # 현재 연결된 대상자 수 확인
-    cnt_row = await db.fetchrow(
-        "SELECT COUNT(*) AS cnt FROM guardians WHERE guardian_user_id = $1",
-        guardian_user_id,
-    )
+    # 등록 인원 확인(나를 위한 안부에 등록한 나 포함)
     max_subjects = await get_max_subjects(db, guardian_user_id)
-    if cnt_row["cnt"] >= max_subjects:
+    if await count_used_slots(db, guardian_user_id) >= max_subjects:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"대상자는 최대 {max_subjects}명까지 등록 가능합니다",
@@ -144,7 +149,7 @@ async def get_subjects(db: asyncpg.Connection, guardian_user_id: int) -> dict:
     return {
         "subjects": subjects,
         "max_subjects": max_subjects,
-        "can_add_more": len(subjects) < max_subjects,
+        "can_add_more": await count_used_slots(db, guardian_user_id) < max_subjects,
         "subscription_active": subscription_active,
     }
 

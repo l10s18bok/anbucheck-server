@@ -34,7 +34,7 @@
 
 
 ### 1.4 개인정보 보호 원칙
-- 서버에 **이름, 전화번호 등 개인정보를 일절 저장하지 않음**
+- 서버에 **이름, 전화번호 등 개인정보를 일절 저장하지 않음** — 예외는 본인이 직접 등록하는 나를 위한 안부(§4.7.2)의 이메일·닉네임·전할 글이며, 암호화해 저장하고 그만두면 바로 지운다
 - 대상자-보호자 연결은 서버가 발급한 **고유 코드(invite_code)**로 매칭
 - DB가 유출되어도 개인 식별 불가 (device_id, invite_code, 보호자가 붙인 별칭만 존재)
 - 보호자가 대상자를 식별하기 위한 별칭은 **클라이언트 로컬이 원본**이며, 서버에는 **Push 렌더링용 사본**을 보관한다(`guardians.alias`, §4.4.1). 알림 트레이에 "삼촌 · …"처럼 누구의 알림인지 표시하려면 앱이 꺼져 있어도 OS가 그리는 알림에 이름이 들어가야 하고, 그 문구는 서버만 만들 수 있기 때문이다. 이는 **대상자의 실명이 아니라 보호자가 스스로 붙인 호칭**이고, 저장한 그 보호자에게만 되돌려 보내진다(다른 보호자·대상자에게 노출되지 않음)
@@ -813,6 +813,26 @@ Response: 200 OK
 - 앱 탭 진입이 사용자 동작 1회라 서버 측 빈도 제한은 두지 않는다
 
 
+### 4.7.2 나를 위한 안부 — 셀프케어 (2026-12-17, `feature/self-care` 개발 중)
+
+전체 설계와 요청·응답 모양은 앱 저장소 `.ref/나를-위한-안부-최종보고.md` §6-4가 권위다. 여기에는 **서버에 만들어진 것**만 적는다.
+
+| API | 하는 일 |
+| --- | --- |
+| `GET·PUT·DELETE /api/v1/self-care` | 조회 / 등록·수정 / 그만두기(연락처·글 즉시 삭제, 거절 기록은 유지) |
+| `POST /self-care/pause`·`/resume` | 잠시 멈추기 / 다시 시작(오늘부터 새로 센다) |
+| `POST /self-care/verify-email` | 인증번호 메일 → `{cooldown, expires}`. 6자리·10분·60초 뒤 다시 받기, 24시간에 사용자별·주소별 10통 |
+| `POST /self-care/verify-email/confirm` | → `{token}`(24시간 유효). 틀림 400 · 만료 410 · 5번 틀림 429 |
+
+- **대상:** 보호자 역할만(S 모드는 403). 저장은 대상자 기능(`invite_code`)이 켜져 있어야 한다.
+- **상태 코드:** 404 기능 꺼짐 · 402 내 체험·구독 끝남 · 409 인원 한도 · 410 이메일 다시 인증(확인표 없음·만료·다른 주소 모두).
+- **인원:** 나를 포함해 `max_subjects`명. `link_subject`와 `/subjects`의 `can_add_more`도 나를 센다(`count_used_slots`).
+- **`contacts: []`(solo):** 다른 사람에게 연락하지 않기. 저장된 이메일·닉네임·글·날짜·동의를 지운다.
+- **개인정보:** 이메일·닉네임·글·위치는 `SELF_CARE_ENC_KEY`로 암호화해 저장하고, 비교용 값은 열쇠를 넣은 해시로만 둔다. 로그·Discord에 남기지 않는다.
+- **안부와 별개:** `devices`·`alerts`·`last_seen`을 바꾸지 않는다.
+- **아직 없는 것:** 최종보고 §6-3~6-6의 나머지 전부 — 날짜 세기와 발송(`job_self_care`, 그때까지 `missed_days`는 0), `confirm`·`message`·`test-email`·`preview`·`check-email`·거절 페이지, 기존 API(`/devices/me`·`/emergency`·`/location-share`·`/heartbeat`)와의 연결, 문자·전화.
+
+
 ### 4.8 구독 상태 확인 (보호자용) 
 ```
 GET /api/v1/subscription
@@ -1402,6 +1422,8 @@ Response: 204 No Content
 | `subscriptions` | 삭제 | 구독 정보 |
 | `devices` | 삭제 | 기기 정보 |
 | `users` | 삭제 | 사용자 계정 |
+| `self_care`·`self_care_contacts`·`self_care_email_codes`·`self_care_refusals` | 삭제 | 나를 위한 안부(§4.7.2). `disable-subject`는 거절 기록만 남기고 지운다 |
+| `self_care_messages` | 사용자 번호만 지움 | 하루 발송 횟수를 세는 해시만 남고 2일 뒤 삭제 — 탈퇴·재가입으로 남의 주소에 인증번호를 계속 보내는 것을 막는다 |
 | `trial_grants` | **보존** | ⚠️ 무료 체험 부여 이력 — 여기 삭제를 추가하면 체험 farming 구멍이 다시 열린다(§4.2.1). 저장값은 `device_id`의 sha256 해시 + 만료일뿐 |
 
 - 대상자 탈퇴 시 연결된 보호자에게 "대상자 탈퇴 알림" Push 발송 (DB 저장 없음)
@@ -1809,6 +1831,8 @@ CREATE TABLE IF NOT EXISTS guardian_notification_settings (
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ```
+
+**나를 위한 안부(셀프케어) 표 5개** — `self_care`, `self_care_contacts`, `self_care_refusals`, `self_care_messages`, `self_care_email_codes`. 열 설명은 `database.py`의 `_create_self_care_tables`. `*_enc` 열은 암호문이다.
 
 **알림 아키텍처 설계 원칙:**
 - 알림 이벤트는 **대상자 중심**으로 1건만 저장 (이전: 보호자마다 각각 저장)
@@ -2542,6 +2566,7 @@ python-dotenv==1.1.*
   - `FIREBASE_CREDENTIALS`: FCM 인증 키 JSON
   - `ADMIN_SECRET_KEY`: Admin API 인증 키 (Postman에서 앱 버전 설정 시 사용)
   - `DISCORD_WEBHOOK_URL`: 에러 알림 Discord 웹훅 URL (§10.5 운영 모니터링). 미설정 시 알림 기능 자동 비활성(no-op)이라 로컬/테스트에 안전
+  - 나를 위한 안부(§4.7.2): `SELF_CARE_ENABLED`(기본 꺼짐 → 404), `SELF_CARE_ENC_KEY`(없으면 켜지지 않음. ⚠️ **잃으면 등록된 내용을 되살릴 수 없다** — 따로 보관), `MAIL_BACKEND=resend`(없으면 메일이 나가지 않고 503), `RESEND_API_KEY`, `MAIL_FROM`(선택)
 
 **Dockerfile (Railway 배포 설정):**
 ```dockerfile
@@ -2646,6 +2671,7 @@ CMD ["python", "main.py"]
 | `/api/v1/admin/app-version` | GET | 앱 버전 설정 조회 (Admin, Postman용) |
 | `/api/v1/emergency` | POST | 긴급 도움 요청 (대상자 → 보호자 전원 즉시 urgent Push, 에스컬레이션 독립. body.location optional: lat/lng/accuracy/captured_at 첨부 시 `notification_events`에 저장 + FCM data에 포함. body.message optional(max 100): `message_params.note` 저장 + Push 본문을 대상자 원문으로 치환) |
 | `/api/v1/location-share` | POST | 위치 공유 (대상자·G+S가 안부 알림 탭 시 현재 위치만 전송. body.location 필수. 안부 보고 아님 — devices·alerts 미변경. `notification_events`(info, `location_share`) 저장 + 활성 보호자 Push. 응답 `guardians`=연결 보호자 수) |
+| `/api/v1/self-care` 외 | GET·PUT·DELETE·POST | 나를 위한 안부(§4.7.2, 개발 중 — 스위치가 꺼져 있으면 404) |
 | `/api/v1/iap/google-notifications` | POST | Google Play RTDN 수신 (Pub/Sub Push OIDC JWT 인증, device_token 미사용) |
 | `/api/v1/iap/apple-notifications` | POST | Apple S2S Notifications V2 수신 (JWS 서명 검증, device_token 미사용) |
 | `/health` | GET | 헬스체크 |

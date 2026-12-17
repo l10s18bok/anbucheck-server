@@ -1,0 +1,81 @@
+"""/api/v1/self-care — "나를 위한 안부"(셀프케어). 앱이 이미 이 모양으로 만들어져 있다.
+
+앱이 알아듣는 상태 코드: 404 = 이 서버는 지원하지 않음(앱이 기능을 숨긴다) / 402 = 구독 필요 / 409 = 인원 한도 /
+410 = 다시 인증 / 429 = 너무 많음 / 400 = (인증번호 확인에서만) 번호가 틀림.
+"""
+import asyncpg
+from fastapi import APIRouter, Depends, HTTPException
+
+from database import get_db
+from middleware.auth import require_guardian
+from models.self_care import ConfirmEmailIn, ConfirmEmailOut, SelfCareIn, VerifyEmailIn, VerifyEmailOut
+from services import self_care_crypto, self_care_service, self_care_verify
+
+
+async def _require_enabled() -> None:
+    """스위치(SELF_CARE_ENABLED)가 꺼져 있거나 암호화 열쇠가 없으면 없는 주소로 답한다."""
+    if not self_care_crypto.is_enabled():
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+router = APIRouter(prefix="/api/v1/self-care", tags=["self-care"], dependencies=[Depends(_require_enabled)])
+
+
+@router.get("")
+async def get_self_care(
+    user: dict = Depends(require_guardian),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    return await self_care_service.get_self_care(db, user["user_id"])
+
+
+@router.put("")
+async def save_self_care(
+    body: SelfCareIn,
+    user: dict = Depends(require_guardian),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    return await self_care_service.save_self_care(db, user["user_id"], body)
+
+
+@router.delete("", status_code=204)
+async def stop_self_care(
+    user: dict = Depends(require_guardian),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    async with db.transaction():
+        await self_care_service.delete_self_care(db, user["user_id"])
+
+
+@router.post("/pause")
+async def pause(
+    user: dict = Depends(require_guardian),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    return {"status": await self_care_service.set_paused(db, user["user_id"], True)}
+
+
+@router.post("/resume")
+async def resume(
+    user: dict = Depends(require_guardian),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    return {"status": await self_care_service.set_paused(db, user["user_id"], False)}
+
+
+@router.post("/verify-email", response_model=VerifyEmailOut)
+async def verify_email(
+    body: VerifyEmailIn,
+    user: dict = Depends(require_guardian),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    return await self_care_verify.send_code(db, user["user_id"], body.email, body.locale)
+
+
+@router.post("/verify-email/confirm", response_model=ConfirmEmailOut)
+async def confirm_email(
+    body: ConfirmEmailIn,
+    user: dict = Depends(require_guardian),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    return {"token": await self_care_verify.confirm_code(db, user["user_id"], body.email, body.code)}

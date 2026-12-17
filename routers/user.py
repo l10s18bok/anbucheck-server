@@ -13,6 +13,7 @@ from services.user_service import register_user, generate_unique_invite_code
 from services import push_service
 from i18n.messages import get_message
 from config import DEFAULT_HEARTBEAT_HOUR, DEFAULT_HEARTBEAT_MINUTE, REGISTER_RATE_LIMIT
+from services.self_care_service import delete_self_care
 from services.trial_service import resolve_trial
 
 logger = logging.getLogger(__name__)
@@ -170,6 +171,8 @@ async def disable_subject(
         await db.execute(
             "DELETE FROM guardians WHERE subject_user_id = $1", user_id
         )
+        # 내 안부를 보내지 않으므로 나를 위한 안부도 끝낸다(저장한 이메일·글 삭제)
+        await delete_self_care(db, user_id)
         # 대상자 관련 경고/알림 삭제
         await db.execute("DELETE FROM alerts WHERE subject_user_id = $1", user_id)
         await db.execute("DELETE FROM notification_events WHERE subject_user_id = $1", user_id)
@@ -332,5 +335,6 @@ async def delete_me(
             await db.execute("DELETE FROM guardians WHERE subject_user_id = $1", user_id)
 
         # ── 공통 삭제 ──
+        await delete_self_care(db, user_id)
         await db.execute("DELETE FROM devices WHERE user_id = $1", user_id)
         await db.execute("DELETE FROM users WHERE id = $1", user_id)
