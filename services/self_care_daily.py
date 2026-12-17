@@ -1,4 +1,6 @@
-"""셀프케어 — 안부가 확인되지 않은 날을 세고 본인에게 묻는 알림을 보낸다(매분, scheduler.job_self_care).
+"""셀프케어 — 안부가 확인되지 않은 날을 세고, 본인에게 묻고, 정한 날이 지나면 연락한다(매분, scheduler.job_self_care).
+
+메일을 만들고 보내는 일은 self_care_outbox가 한다.
 
 예약시각 2시간 뒤에 "오늘 이 사람이 확인됐는가"(`last_proof_at`이 기기 현지 오늘인가) 하나만 본다.
 
@@ -21,6 +23,8 @@ from database import get_sched_pool
 from i18n.dates import month_day
 from i18n.messages import MESSAGES, get_message, resolve_locale
 from services.push_service import push_self_care_check
+from services import self_care_outbox as outbox
+from services.notify import notify_error
 from services.schedule_claim import fire_time_sql, local_midnight_sql
 from services.self_care_crypto import is_enabled
 
@@ -31,9 +35,13 @@ CHECK_AFTER_MIN = 120
 OUTAGE_MIN = 30
 # 알림을 FCM이 받지 않으면 센 뒤 이 시간 동안만 매분 다시 보낸다.
 PUSH_RETRY_MIN = 30
-COUNT_BATCH = 1000
+COUNT_BATCH = 500  # 세는 동안 이 사람들의 행이 잠긴다(본인 메일까지 한 트랜잭션)
 PUSH_BATCH = 100  # 작게 나눠 그때그때 다시 고른다 — 보내는 사이에 확인된 사람에게 나가지 않게.
 PUSH_TTL = timedelta(hours=23)
+CONTACT_BATCH = 50
+# 연락할 시각이 이만큼 지나도록 못 넣었으면(긴 장애, 구독이 끝났다 되살아남) 버리고 다음 날짜 세기가 다시 잡게 한다.
+# 밤중이나 한참 지난 날수로 연락하지 않으려는 것이다.
+CONTACT_STALE = timedelta(hours=12)
 
 # 세는 대상: 쓰는 중이고, 내 안부 기능이 켜져 있고, 내 체험·구독이 살아 있는 사람. 기기는 가장 최근 것 하나.
 # ⚠️ 기기를 LATERAL로 고르지 말 것 — 사람마다 시간대 목록 전체를 다시 훑는다(2만 명에 매분 1.7초 → 0.1초대).
@@ -60,6 +68,7 @@ _COUNT_SQL = f"""
     WITH due AS (
         SELECT sc.user_id, t.today, t.midnight,
                {_HAS_CONTACT} AS has_contact,
+               sc.missed_days > 0 AND COALESCE(sc.contact_sent_at > sc.last_proof_at, FALSE) AS contacted,
                ((t.today + 1) + TIME '09:00') AT TIME ZONE zz.tz AS next_9am,
                EXISTS (SELECT 1 FROM self_care_outages o
                         WHERE LEAST(o.ended_at, t.check_at) - GREATEST(o.started_at, t.fire_at)
@@ -68,22 +77,23 @@ _COUNT_SQL = f"""
            AND t.check_at <= $1::timestamptz
            AND (sc.last_counted_date IS NULL OR sc.last_counted_date < t.today)
          ORDER BY sc.user_id LIMIT $2
-           FOR UPDATE OF sc SKIP LOCKED
+           FOR UPDATE OF sc SKIP LOCKED FOR KEY SHARE OF u SKIP LOCKED  -- 순서가 반대인 저장 요청과 서로 기다리지 않게
     )
     UPDATE self_care sc SET
         last_counted_date = due.today,
         counted_at = $1::timestamptz,
         missed_days = sc.missed_days + CASE WHEN due.outage THEN 0 ELSE 1 END,
         push_day = CASE WHEN due.outage THEN due.today ELSE sc.push_day END,
-        -- 새로 세기 시작하면 지난번 연락 기록을 비운다. 남아 있으면 이번에 연락이 나가지 않는다.
-        contact_sent_at = CASE WHEN sc.missed_days = 0 AND NOT due.outage THEN NULL ELSE sc.contact_sent_at END,
+        -- 연락한 뒤에 확인된 적이 있으면 지난번 연락 기록을 비운다. 남아 있으면 이번에 연락이 나가지 않는다.
+        contact_sent_at = CASE WHEN due.contacted THEN sc.contact_sent_at WHEN due.outage THEN sc.contact_sent_at END,
         contact_due_at = CASE
-            WHEN NOT due.outage AND due.has_contact AND sc.contact_due_at IS NULL
-                 AND sc.contact_sent_at IS NULL AND sc.missed_days + 1 >= sc.contact_after_days THEN due.next_9am
+            WHEN NOT due.outage AND due.has_contact AND sc.contact_due_at IS NULL AND sc.contact_queued_at IS NULL
+                 AND NOT due.contacted AND sc.missed_days + 1 >= sc.contact_after_days THEN due.next_9am
             ELSE sc.contact_due_at END
       FROM due
      WHERE sc.user_id = due.user_id AND sc.last_proof_at < due.midnight
- RETURNING sc.user_id, sc.missed_days, due.outage
+ RETURNING sc.user_id, sc.missed_days, due.outage, sc.contact_after_days, sc.profile_enc, sc.locale, sc.last_proof_at,
+           due.today, due.next_9am, due.has_contact AND NOT due.contacted AS will_contact
 """
 
 _PUSH_SQL = f"""
@@ -101,6 +111,27 @@ _PUSH_SQL = f"""
            AND d.fcm_token IS NOT NULL AND d.fcm_token <> ''
            AND sc.user_id > $2
          ORDER BY sc.user_id LIMIT $3
+"""
+
+
+# 연락할 시각이 지난 사람. 행을 잠근 채 메일을 대기열에 넣는다.
+_CONTACT_SQL = f"""
+        SELECT sc.user_id, sc.missed_days, sc.profile_enc, sc.locale, sc.include_location, sc.last_location_enc,
+               sc.last_proof_at, zz.tz
+        {_TARGETS}
+           AND sc.contact_due_at <= $1::timestamptz AND sc.contact_queued_at IS NULL
+           AND sc.user_id > $2
+         ORDER BY sc.user_id LIMIT $3
+           FOR UPDATE OF sc SKIP LOCKED FOR KEY SHARE OF u SKIP LOCKED
+"""
+
+# 연락 메일이 나간 사람에게 "연락을 드렸어요". 저녁에 묻는 알림과 별개로 한 번만 보낸다.
+_CONTACTED_PUSH_SQL = f"""
+        SELECT sc.user_id, d.fcm_token, d.platform, d.locale
+        {_TARGETS}
+           AND sc.contact_sent_at > $1::timestamptz - make_interval(mins => {PUSH_RETRY_MIN})
+           AND sc.contact_pushed_at IS NULL
+           AND d.fcm_token IS NOT NULL AND d.fcm_token <> ''
 """
 
 
@@ -164,13 +195,17 @@ async def _note_tick(db: asyncpg.Connection, now: datetime) -> None:
 
 
 async def run(now: datetime) -> None:
-    """1분에 한 번. 센 다음 알림을 보낸다."""
+    """1분에 한 번. 세고 → 알림 → 연락할 사람과 무사한 사람의 메일을 넣고 → 메일을 보낸다."""
     pool = get_sched_pool()
     async with pool.acquire() as db:
         await _note_tick(db, now)
         counted = skipped = 0
         while True:
-            rows = await db.fetch(_COUNT_SQL, now, COUNT_BATCH)
+            async with db.transaction():  # 센 것과 그날의 본인 메일은 함께 남거나 함께 사라진다
+                rows = await db.fetch(_COUNT_SQL, now, COUNT_BATCH)
+                for r in rows:
+                    if r["will_contact"] and not r["outage"] and outbox.wants_self_mail(r["missed_days"], r["contact_after_days"]):
+                        await _guarded(db, "본인 메일 만들기", r["user_id"], outbox.queue_self_mail(db, r, now))
             skipped += sum(r["outage"] for r in rows)
             counted += len(rows)
             if len(rows) < COUNT_BATCH:
@@ -178,6 +213,61 @@ async def run(now: datetime) -> None:
     if counted:
         logger.info("[셀프케어] 확인 안 됨 %d명(서버 장애로 세지 않음 %d명)", counted - skipped, skipped)
     await _push_all(now)
+    async with pool.acquire() as db:
+        await _queue_contacts(db, now)
+        try:
+            await outbox.queue_safe_mail(db, now)
+        except Exception as e:  # noqa: BLE001
+            logger.error("[셀프케어] 무사 메일 만들기 실패: %r", e)
+            await notify_error("셀프케어 무사 메일 만들기", e)
+    await outbox.send_waiting(now)
+    await _push_contacted(now)
+
+
+async def _guarded(db: asyncpg.Connection, what: str, user_id: int, work) -> int | None:
+    """한 사람의 문제(암호를 풀지 못함, 설정 빠짐)가 같은 묶음의 다른 사람을 막지 않게 한다."""
+    try:
+        async with db.transaction():
+            return await work
+    except Exception as e:  # noqa: BLE001
+        logger.error("[셀프케어] %s 실패 user_id=%s: %r", what, user_id, e)
+        await notify_error(f"셀프케어 {what}", e)
+        return None
+
+
+async def _queue_contacts(db: asyncpg.Connection, now: datetime) -> None:
+    await db.execute("UPDATE self_care SET contact_due_at = NULL WHERE contact_due_at < $1", now - CONTACT_STALE)
+    last_id = 0
+    while True:
+        async with db.transaction():
+            rows = await db.fetch(_CONTACT_SQL, now, last_id, CONTACT_BATCH)
+            for r in rows:
+                n = await _guarded(db, "연락 메일 만들기", r["user_id"], outbox.queue_contact_mail(db, r, now))
+                if n:
+                    logger.info("[셀프케어] 연락 user_id=%s %d일째 %d곳", r["user_id"], r["missed_days"], n)
+        if len(rows) < CONTACT_BATCH:
+            return
+        last_id = rows[-1]["user_id"]
+
+
+async def _push_contacted(now: datetime) -> None:
+    pool = get_sched_pool()
+    async with pool.acquire() as db:
+        rows = await db.fetch(_CONTACTED_PUSH_SQL, now)
+    if not rows:
+        return
+    results = await asyncio.gather(*(
+        push_self_care_check(
+            r["fcm_token"], r["platform"],
+            get_message(r["locale"] or "ko_KR", "push_self_care_contacted_title"),
+            get_message(r["locale"] or "ko_KR", "push_self_care_contacted_body"),
+            ttl_seconds=int(PUSH_TTL.total_seconds()))
+        for r in rows), return_exceptions=True)
+    done = [r["user_id"] for r, ok in zip(rows, results) if ok is True]
+    logger.info("[셀프케어] 연락했다는 알림 — 성공 %d건 / 실패 %d건", len(done), len(rows) - len(done))
+    if done:
+        async with pool.acquire() as db:
+            await db.execute("UPDATE self_care SET contact_pushed_at = $2 WHERE user_id = ANY($1::int[])", done, now)
 
 
 async def _push_all(now: datetime) -> None:

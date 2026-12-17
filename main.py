@@ -11,7 +11,7 @@ from services.scheduler import setup_scheduler
 from routers import user, heartbeat, subject, alert, device, app_version, subscription, admin_diag
 from routers import admin_android_v2
 from routers import guardian_notification_settings, notifications
-from routers import emergency, iap_notification, location_share, self_care
+from routers import emergency, iap_notification, location_share, self_care, self_care_page
 
 logging.basicConfig(
     level=logging.INFO,
@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 # 평소 부담은 로그 1줄을 고정 크기 deque에 덮어쓰는 것뿐(상시 외부 전송 없음).
 from services.notify import install_log_buffer
 install_log_buffer(capacity=50, level=logging.INFO)
+
+# 셀프케어 메일의 확인 링크(/c/<토큰>)는 주소만 알면 누를 수 있다 — 접속 로그에 토큰을 남기지 않는다.
+from routers.self_care_page import HideLinkTokens, hide_token
+logging.getLogger("uvicorn.access").addFilter(HideLinkTokens())
 
 
 @asynccontextmanager
@@ -88,6 +92,7 @@ app.include_router(notifications.router)
 app.include_router(emergency.router)
 app.include_router(location_share.router)
 app.include_router(self_care.router)
+app.include_router(self_care_page.router)
 app.include_router(iap_notification.router)
 
 
@@ -99,8 +104,9 @@ async def _unhandled_exception_handler(request: Request, exc: Exception):
     처리하므로 여기로 오지 않는다 — 진짜 서버 오류만 잡힌다.
     """
     from services.notify import notify_error
-    await notify_error(f"{request.method} {request.url.path}", exc)
-    logger.exception("미처리 예외: %s %s", request.method, request.url.path)
+    path = hide_token(request.url.path)
+    await notify_error(f"{request.method} {path}", exc)
+    logger.exception("미처리 예외: %s %s", request.method, path)
     return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
 
 

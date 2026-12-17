@@ -59,6 +59,8 @@ def env(monkeypatch):
     monkeypatch.setenv("RESEND_API_KEY", "test-key")
     monkeypatch.setenv("RESEND_API_URL", f"http://127.0.0.1:{server.server_port}/emails")
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", "")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://anbu.test/")
+    monkeypatch.setattr("services.self_care_outbox._GAP_SECONDS", 0)
     yield
     server.shutdown()
     server.server_close()

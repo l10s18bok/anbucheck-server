@@ -40,8 +40,10 @@ async def start(db, *, after=5, tz="Asia/Seoul", proof=D0, days=400, contact="ok
     """등록을 마친 사용자 → (user_id, 토큰). after=None이면 solo."""
     uid, token = await add_me(db, days=days)
     await db.execute(
-        """INSERT INTO self_care (user_id, locale, contact_after_days, last_proof_at) VALUES ($1, 'ko_KR', $2, $3)""",
-        uid, after, proof)
+        """INSERT INTO self_care (user_id, locale, contact_after_days, last_proof_at, profile_enc)
+           VALUES ($1, 'ko_KR', $2, $3, $4)""",
+        uid, after, proof,
+        encrypt_json({"my_email": f"me{uid}@example.com", "nickname": "길동", "message": "전화해 줘."}) if after else None)
     if after:
         await db.execute(
             """INSERT INTO self_care_contacts (user_id, position, method, value_enc, status)

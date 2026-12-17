@@ -15,6 +15,7 @@ import asyncpg
 from fastapi import HTTPException, status
 
 from i18n.messages import resolve_locale
+from services import self_care_outbox as outbox
 from services.self_care_crypto import decrypt_json, encrypt_json, is_valid_email_token, keyed_hash
 from services.self_care_rules import (
     ENABLED_METHODS, bad_request, clean_contacts, clean_days, clean_email, clean_message, clean_nickname,
@@ -166,8 +167,8 @@ async def save_self_care(db: asyncpg.Connection, user_id: int, body) -> dict:
                  profile_enc = EXCLUDED.profile_enc, locale = EXCLUDED.locale,
                  email_verified_at = EXCLUDED.email_verified_at, include_location = EXCLUDED.include_location,
                  contact_after_days = EXCLUDED.contact_after_days,
-                 contact_due_at = CASE WHEN EXCLUDED.contact_after_days IS NULL THEN NULL
-                                       ELSE self_care.contact_due_at END,
+                 contact_due_at = CASE WHEN EXCLUDED.contact_after_days IS NOT NULL THEN self_care.contact_due_at END,
+                 contact_queued_at = CASE WHEN EXCLUDED.contact_after_days IS NOT NULL THEN self_care.contact_queued_at END,
                  consent_version = EXCLUDED.consent_version, consent_at = EXCLUDED.consent_at, updated_at = NOW()""",
             user_id, encrypt_json(profile) if profile else None, resolve_locale(body.locale), verified_at,
             body.include_location, days, now, consent_version, consent_at,
@@ -193,7 +194,14 @@ async def save_self_care(db: asyncpg.Connection, user_id: int, body) -> dict:
 
 
 async def delete_self_care(db: asyncpg.Connection, user_id: int) -> None:
-    """그만두기·탈퇴·대상자 기능 해제. 거절 기록은 남긴다(다시 등록해도 보내지 않으려고). 탈퇴하면 users와 함께 지워진다."""
+    """그만두기·탈퇴·대상자 기능 해제. 거절 기록은 남긴다(다시 등록해도 보내지 않으려고). 탈퇴하면 users와 함께 지워진다.
+
+    이미 연락한 분이 있으면 무사 소식부터 넣는다 — 본인이 앱에서 한 일이고, 지우고 나면 보낼 주소가 없다.
+    """
+    await db.execute("SELECT 1 FROM self_care WHERE user_id = $1 FOR UPDATE", user_id)
+    await outbox.queue_safe_mail(db, datetime.now(timezone.utc), user_id, leaving=True)
+    await outbox.drop_waiting(db, user_id)
+    await db.execute("DELETE FROM self_care_links WHERE user_id = $1 AND kind = 'alive'", user_id)
     await db.execute("DELETE FROM self_care WHERE user_id = $1", user_id)  # 연락처는 CASCADE
     await db.execute("DELETE FROM self_care_email_codes WHERE user_id = $1", user_id)
 
@@ -204,13 +212,14 @@ async def set_paused(db: asyncpg.Connection, user_id: int, paused: bool) -> str:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="등록되어 있지 않습니다")
     if paused:
         await db.execute(
-            "UPDATE self_care SET status = 'paused', contact_due_at = NULL, updated_at = NOW() WHERE user_id = $1",
+            """UPDATE self_care SET status = 'paused', contact_due_at = NULL, contact_queued_at = NULL, updated_at = NOW()
+                WHERE user_id = $1""",
             user_id,
         )
     else:
         # 멈춰 있을 때만 — 이미 쓰는 중에 불렸다고 세던 날짜를 지우면 안 된다.
         await db.execute(
-            """UPDATE self_care SET status = 'active', missed_days = 0, contact_due_at = NULL,
+            """UPDATE self_care SET status = 'active', missed_days = 0, contact_due_at = NULL, contact_queued_at = NULL,
                       last_proof_at = NOW(), updated_at = NOW()
                 WHERE user_id = $1 AND status = 'paused'""",
             user_id,

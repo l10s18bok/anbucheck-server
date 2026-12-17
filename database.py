@@ -693,8 +693,10 @@ CREATE TABLE IF NOT EXISTS self_care (
     last_counted_date  DATE,        -- 마지막으로 센(또는 장애로 건너뛴) 기기 현지 날짜
     counted_at         TIMESTAMPTZ,
     push_day           DATE,        -- 매일 묻는 알림을 끝낸 현지 날짜
-    contact_due_at     TIMESTAMPTZ,
-    contact_sent_at    TIMESTAMPTZ,
+    contact_due_at     TIMESTAMPTZ, -- 연락할 시각. 메일을 대기열에 넣으면 비우고 contact_queued_at을 적는다
+    contact_queued_at  TIMESTAMPTZ,
+    contact_sent_at    TIMESTAMPTZ, -- 한 통이라도 실제로 나간 시각
+    contact_pushed_at  TIMESTAMPTZ, -- "연락을 드렸어요" 알림을 보낸 시각
     consent_version    INTEGER,
     consent_at         TIMESTAMPTZ,
     created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -724,7 +726,10 @@ CREATE TABLE IF NOT EXISTS self_care_refusals (
     PRIMARY KEY (user_id, value_hash)
 )
 """)
-    # 보낸 메일 기록. dedupe_key가 같은 메일은 한 번만 보낸다. 탈퇴해도 남기는 이유는 하루 발송 횟수다 —
+    # 메일 대기열이자 보낸 기록. dedupe_key가 같은 메일은 한 번만 보낸다.
+    # payload_enc: 보내기 전에는 받는 주소·제목·본문(다시 보낼 때 글자까지 같아야 업체가 중복을 막아 준다), 보낸 뒤에는
+    #   비운다. 나간 연락 메일만 주소와 닉네임을 남긴다 — 무사 메일을 같은 곳에 보내야 해서다.
+    # 인증번호(verify)는 요청 안에서 바로 보내므로 payload_enc를 쓰지 않는다. 탈퇴해도 남기는 이유는 하루 발송 횟수다 —
     # 탈퇴와 가입을 되풀이해 남의 주소로 인증번호를 계속 보내는 것을 to_hash로 막는다(이틀 뒤 정리).
     await conn.execute("""
 CREATE TABLE IF NOT EXISTS self_care_messages (
@@ -735,12 +740,31 @@ CREATE TABLE IF NOT EXISTS self_care_messages (
     to_hash      TEXT,
     dedupe_key   TEXT NOT NULL UNIQUE,
     provider_id  TEXT,
-    status       TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'failed')),
+    status       TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'failed', 'canceled')),
+    payload_enc  TEXT,
+    attempts     SMALLINT NOT NULL DEFAULT 0,
+    next_try_at  TIMESTAMPTZ,
+    expires_at   TIMESTAMPTZ,
+    sent_at      TIMESTAMPTZ,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 )
 """)
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_self_care_messages_user ON self_care_messages (user_id, created_at)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_self_care_messages_to ON self_care_messages (to_hash, created_at)")
+    await conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_self_care_messages_waiting ON self_care_messages (next_try_at) WHERE payload_enc IS NOT NULL")
+    # 메일 속 링크(/c/<토큰>). 토큰은 해시로만 둔다. users를 가리키는 이유는 그만둔 뒤에 누른 거절도 남겨야 해서다.
+    await conn.execute("""
+CREATE TABLE IF NOT EXISTS self_care_links (
+    token_hash TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL CHECK (kind IN ('alive', 'refuse')),
+    value_hash TEXT,        -- refuse: 어느 주소의 거절인지(연락처 행 번호는 저장할 때마다 바뀌어 쓸 수 없다)
+    locale     TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL
+)
+""")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_self_care_links_user ON self_care_links (user_id)")
     # 날짜 세기가 마지막으로 돈 시각과, 30분 넘게 멈췄던 구간. 우리가 안부를 받지 못한 날을 본인 탓으로 세지 않으려고 쓴다.
     await conn.execute("""
 CREATE TABLE IF NOT EXISTS self_care_clock (

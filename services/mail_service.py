@@ -22,11 +22,13 @@ _TIMEOUT_SECONDS = 8
 
 
 class MailError(Exception):
-    """메일을 보내지 못했다. `rejected`면 받는 주소나 내용이 문제라 다시 보내도 소용없다."""
+    """메일을 보내지 못했다. `rejected`면 받는 주소나 내용이 문제라 다시 보내도 소용없고,
+    `limited`면 업체의 한도(초당·하루)에 걸려 지금은 다른 메일도 나가지 않는다."""
 
-    def __init__(self, reason: str, *, rejected: bool = False) -> None:
+    def __init__(self, reason: str, *, rejected: bool = False, limited: bool = False) -> None:
         super().__init__(reason)
         self.rejected = rejected
+        self.limited = limited
 
 
 def _post(payload: dict, idempotency_key: str) -> str | None:
@@ -54,7 +56,9 @@ def _post(payload: dict, idempotency_key: str) -> str | None:
             name = str(json.loads(e.read()).get("name"))[:60]
         except Exception:  # noqa: BLE001 — JSON이 아닌 오류 페이지
             name = "unknown"
-        raise MailError(f"Resend {e.code} {name}", rejected=e.code == 422) from None
+        if e.code == 409 and name == "invalid_idempotent_request":
+            return None  # 같은 열쇠로 이미 받아 준 메일이 있다 — 나간 것이다
+        raise MailError(f"Resend {e.code} {name}", rejected=e.code == 422, limited=e.code == 429) from None
     except (OSError, http.client.HTTPException) as e:  # URLError·시간 초과·연결 끊김
         raise MailError(f"Resend 연결 실패 ({type(e).__name__})") from None
     try:
@@ -63,12 +67,19 @@ def _post(payload: dict, idempotency_key: str) -> str | None:
         return None  # 받아 준 것은 확실하다(2xx) — 번호만 모른다
 
 
-async def send_mail(*, to: str, subject: str, text: str, idempotency_key: str) -> str | None:
-    """메일 1통. 업체가 준 번호를 돌려주고, 실패하면 MailError. 같은 idempotency_key는 24시간 안에 한 번만 나간다."""
+async def send_mail(
+    *, to: str, subject: str, text: str, idempotency_key: str, html: str | None = None
+) -> str | None:
+    """메일 1통. 업체가 준 번호를 돌려주고, 실패하면 MailError. 같은 idempotency_key는 24시간 안에 한 번만 나간다.
+
+    html을 주면 text는 글자만 읽는 프로그램에 보인다.
+    """
     payload = {
         "from": os.environ.get("MAIL_FROM") or _DEFAULT_FROM,
         "to": [to],
         "subject": subject,
         "text": text,
     }
+    if html:
+        payload["html"] = html
     return await asyncio.to_thread(_post, payload, idempotency_key)
