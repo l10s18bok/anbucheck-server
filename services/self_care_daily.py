@@ -195,7 +195,7 @@ async def _note_tick(db: asyncpg.Connection, now: datetime) -> None:
 
 
 async def run(now: datetime) -> None:
-    """1분에 한 번. 세고 → 알림 → 연락할 사람과 무사한 사람의 메일을 넣고 → 메일을 보낸다."""
+    """1분에 한 번. 세고 → 알림 → 연락할 사람의 메일을 넣고 → 메일을 보낸다."""
     pool = get_sched_pool()
     async with pool.acquire() as db:
         await _note_tick(db, now)
@@ -215,11 +215,6 @@ async def run(now: datetime) -> None:
     await _push_all(now)
     async with pool.acquire() as db:
         await _queue_contacts(db, now)
-        try:
-            await outbox.queue_safe_mail(db, now)
-        except Exception as e:  # noqa: BLE001
-            logger.error("[셀프케어] 무사 메일 만들기 실패: %r", e)
-            await notify_error("셀프케어 무사 메일 만들기", e)
     await outbox.send_waiting(now)
     await _push_contacted(now)
 

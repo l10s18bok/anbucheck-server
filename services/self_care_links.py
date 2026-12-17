@@ -46,6 +46,13 @@ async def find_link(db: asyncpg.Connection, token: str, now: datetime) -> asyncp
         _hash(token), now)
 
 
+async def nickname(db: asyncpg.Connection, user_id: int) -> str | None:
+    from services.self_care_crypto import decrypt_json
+
+    profile = await db.fetchval("SELECT profile_enc FROM self_care WHERE user_id = $1", user_id)
+    return decrypt_json(profile).get("nickname") if profile else None
+
+
 async def refuse(db: asyncpg.Connection, user_id: int, value_hash: str, now: datetime) -> None:
     """이 사용자 일로는 이 주소에 더 보내지 않는다. 사용자가 그만뒀다가 다시 등록해도 유지된다."""
     from services.self_care_crypto import decrypt_json, keyed_hash

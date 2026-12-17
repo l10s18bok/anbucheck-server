@@ -194,12 +194,8 @@ async def save_self_care(db: asyncpg.Connection, user_id: int, body) -> dict:
 
 
 async def delete_self_care(db: asyncpg.Connection, user_id: int) -> None:
-    """그만두기·탈퇴·대상자 기능 해제. 거절 기록은 남긴다(다시 등록해도 보내지 않으려고). 탈퇴하면 users와 함께 지워진다.
-
-    이미 연락한 분이 있으면 무사 소식부터 넣는다 — 본인이 앱에서 한 일이고, 지우고 나면 보낼 주소가 없다.
-    """
+    """그만두기·탈퇴·대상자 기능 해제. 거절 기록은 남긴다(다시 등록해도 보내지 않으려고). 탈퇴하면 users와 함께 지워진다."""
     await db.execute("SELECT 1 FROM self_care WHERE user_id = $1 FOR UPDATE", user_id)
-    await outbox.queue_safe_mail(db, datetime.now(timezone.utc), user_id, leaving=True)
     await outbox.drop_waiting(db, user_id)
     await db.execute("DELETE FROM self_care_links WHERE user_id = $1 AND kind = 'alive'", user_id)
     await db.execute("DELETE FROM self_care WHERE user_id = $1", user_id)  # 연락처는 CASCADE

@@ -340,7 +340,7 @@ def test_confirm_from_the_app_and_button():
         uid, t = await start(db, after=3)
         assert (await call("POST", f"{SC}/confirm", (await add_me(db))[1], {}))[0] == 404
         assert await call("POST", f"{SC}/confirm", t, {"locale": "ko_KR"}) == (
-            200, {"missed_days": 0, "message": "", "contact_sent_at": None, "safe_sent": False})
+            200, {"missed_days": 0, "message": "", "contact_sent_at": None})
         for missed, message in ((2, "다행이에요. 소식 들으니 마음이 놓여요."), (3, "정말 다행이에요. 많이 기다렸어요.")):
             await db.execute("UPDATE self_care SET missed_days = $2, contact_due_at = NOW() WHERE user_id = $1", uid, missed)
             status, res = await call("POST", f"{SC}/confirm", t, {})  # iPhone 버튼은 언어 없이 보낼 수 있다

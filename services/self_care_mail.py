@@ -1,4 +1,4 @@
-"""셀프케어 메일의 제목과 본문 — 본인에게 묻는 메일, 연락 메일, 무사 메일.
+"""셀프케어 메일의 제목과 본문 — 본인에게 묻는 메일과 연락 메일.
 
 글자만 있는 본문과 단순한 HTML을 함께 만든다. 그림·열람 추적은 넣지 않는다(스팸으로 분류되기 쉽다).
 문구는 확정본이다(앱 저장소 `.ref/나를-위한-안부-최종보고.md` §3). ⚠️ 받는 분께 시키는 말투("…해 주세요")와 긴급 번호
@@ -71,7 +71,6 @@ def contact_mail(
 ) -> Mail:
     """연락받을 분께. location은 (지도 주소, 저장한 시각 — 본인 시간대). 글 상자 밖에 둬서 글 속 주소와 섞이지 않게 한다."""
     intro = get_message(locale, "mail_self_care_contact_intro", name=nickname, days=missed)
-    after = get_message(locale, "mail_self_care_contact_after", name=nickname)
     refuse = get_message(locale, "mail_self_care_refuse")
     text, parts = [intro, f"─────────\n{message}\n─────────"], [
         _p(intro), f'<div style="{_QUOTE}" dir="auto">{escape(message)}</div>']
@@ -81,18 +80,9 @@ def contact_mail(
         note = get_message(locale, "mail_self_care_location_note", name=nickname)
         text.append(f"📍 {label} · {when}\n{url}\n{note}")
         parts.append(f'<p style="margin:0 0 20px">📍 {_a(url, label)} · {escape(when)}<br>{escape(note)}</p>')
-    text += [after, f"[{refuse}]\n{refuse_url}\n"]
-    parts += [_p(after), f'<p style="{_SMALL}">{_a(refuse_url, refuse, "color:#6b6f7a")}</p>']
+    text += [f"[{refuse}]\n{refuse_url}\n"]
+    parts.append(f'<p style="{_SMALL}">{_a(refuse_url, refuse, "color:#6b6f7a")}</p>')
     return Mail(
         subject=get_message(locale, "mail_self_care_contact_subject", name=nickname, days=missed),
         text="\n\n".join(text), html=_html(locale, parts),
-    )
-
-
-def safe_mail(locale: str, nickname: str, at: datetime) -> Mail:
-    """연락한 뒤 본인이 확인됐을 때. at은 확인된 시각(본인 시간대)."""
-    body = get_message(locale, "mail_self_care_safe_body", name=nickname, when=month_day_time(locale, at))
-    return Mail(
-        subject=get_message(locale, "mail_self_care_safe_subject", name=nickname),
-        text=body + "\n", html=_html(locale, [_p(p) for p in body.split("\n\n")]),
     )

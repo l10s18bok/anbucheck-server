@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from html import escape
 
 import asyncpg
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from database import get_db
@@ -65,31 +65,39 @@ async def _link(token: str, db: asyncpg.Connection = Depends(get_db)) -> asyncpg
     return await self_care_links.find_link(db, token, datetime.now(timezone.utc))
 
 
+def _expired(request: Request) -> HTMLResponse:
+    """모르는 링크라 누구의 것인지 모른다 — 브라우저가 쓰는 언어로 적는다."""
+    locale = request.headers.get("accept-language", "").split(",")[0].split(";")[0].strip()
+    return _page(locale, [get_message(locale, "page_self_care_expired")], status=410)
+
+
+async def _with_name(db: asyncpg.Connection, link: asyncpg.Record, key: str, otherwise: list[str]) -> list[str]:
+    """이름이 들어가는 줄. 본인이 이미 그만뒀으면 이름이 남아 있지 않다."""
+    name = await self_care_links.nickname(db, link["user_id"])
+    return [get_message(link["locale"], key, name=name)] if name else otherwise
+
+
 @router.api_route("/c/{token}", methods=["GET", "HEAD"])
-async def show(link: asyncpg.Record | None = Depends(_link)):
+async def show(request: Request, link: asyncpg.Record | None = Depends(_link), db: asyncpg.Connection = Depends(get_db)):
     if link is None:
-        return _page("en_US", [], status=410)
+        return _expired(request)
     if link["kind"] == "refuse":
-        return _page(link["locale"], [], button=get_message(link["locale"], "mail_self_care_refuse"), quiet=True)
+        return _page(link["locale"], await _with_name(db, link, "page_self_care_refuse_ask", []),
+                     button=get_message(link["locale"], "mail_self_care_refuse"), quiet=True)
     return _page(link["locale"], [get_message(link["locale"], "page_self_care_ask")],
                  button=get_message(link["locale"], "mail_self_care_ask_button"))
 
 
 @router.post("/c/{token}")
-async def press(link: asyncpg.Record | None = Depends(_link), db: asyncpg.Connection = Depends(get_db)):
+async def press(request: Request, link: asyncpg.Record | None = Depends(_link), db: asyncpg.Connection = Depends(get_db)):
     if link is None:
-        return _page("en_US", [], status=410)
+        return _expired(request)
     locale, now = link["locale"], datetime.now(timezone.utc)
     if link["kind"] == "refuse":
         await self_care_links.refuse(db, link["user_id"], link["value_hash"], now)
-        return _page(locale, ["✓"])
-    result = await self_care_alive.confirm_from_mail(db, link["user_id"], now)
-    if result is None:
-        return _page(locale, [], status=410)
-    contacted, told_safe = result
-    lines = ["page_self_care_done"]
-    if told_safe:
-        lines.append("page_self_care_told_safe")
-    elif not contacted:  # 연락했지만 모두 거절해 전할 곳이 없으면 첫 줄만 보여 준다
-        lines.append("page_self_care_no_contact")
+        return _page(locale, await _with_name(db, link, "page_self_care_refuse_done", ["✓"]))
+    contacted = await self_care_alive.confirm_from_mail(db, link["user_id"], now)
+    if contacted is None:
+        return _expired(request)
+    lines = ["page_self_care_done"] if contacted else ["page_self_care_done", "page_self_care_no_contact"]
     return _page(locale, [get_message(locale, k) for k in lines])
