@@ -230,6 +230,7 @@ async def send_push(
     notification_tag: Optional[str] = None,
     apns_collapse_id: Optional[str] = None,
     bulk: bool = False,
+    apns_expiration: Optional[int] = None,
 ) -> bool:
     """일반 Push 알림 발송.
 
@@ -242,6 +243,7 @@ async def send_push(
     apns_collapse_id: 지정 시 iOS에서 **같은 id의 이전 알림을 새 알림이 대체**한다.
       매일 반복되는 트리거 푸시가 알림센터에 쌓이지 않게 하는 용도.
       ⚠️ 보호자 경고 계열에는 절대 주지 말 것 — 경고끼리 서로 지운다.
+    apns_expiration: 이 시각(UTC epoch 초)이 지나면 APNs가 보관을 그만둔다. None이면 APNs 기본값.
     """
     messaging = _get_messaging()
     if messaging is None:
@@ -274,6 +276,7 @@ async def send_push(
                     "apns-priority": "10",  # 즉시 전달 (배터리 절약 무시)
                     "apns-push-type": "alert",  # 알림 표시형 Push
                     **({"apns-collapse-id": apns_collapse_id} if apns_collapse_id else {}),
+                    **({"apns-expiration": str(apns_expiration)} if apns_expiration else {}),
                 },
                 payload=messaging.APNSPayload(
                     aps=messaging.Aps(
@@ -453,11 +456,43 @@ async def push_android_v2_trigger(
       `supports_push_heartbeat`(또는 시험 모드)로 대상을 제한할 것.
     - 앱 저장소 `.ref/Android-FCM-v2-정시트리거-체크리스트.md`.
     """
-    if _get_messaging() is None:
-        return False
     data = {"type": "heartbeat_push_v2", "sent_at": str(int(time.time()))}
     if fire_date:
         data["fire_date"] = fire_date
+    return await _push_android_v2(
+        fcm_token, data,
+        title=get_message(locale, "push_subject_safety_net_title"),
+        body=get_message(locale, "push_subject_safety_net_body"),
+        ttl_seconds=ttl_seconds,
+    )
+
+
+async def push_self_care_check(
+    fcm_token: str, platform: str, title: str, body: str, *, ttl_seconds: int
+) -> bool:
+    """셀프케어 사용자 본인에게 보내는 매일 묻는 알림(services/self_care_daily.py).
+
+    [괜찮아요] 버튼과 안내 문장은 앱이 붙인다 — 여기 문구에 넣지 말 것.
+    ⚠️ Android는 반드시 v2다. v1으로 보내면 시스템이 알림을 그려 버튼을 붙일 수 없다. 태그는 미전송 알림과 같아
+       알림이 쌓이지 않는다. iOS의 collapse-id는 정시 트리거(`anbu_heartbeat_push`)와 겹치면 안 된다.
+    """
+    if platform == "android":
+        data = {"type": "self_care_check", "sent_at": str(int(time.time()))}
+        return await _push_android_v2(fcm_token, data, title=title, body=body, ttl_seconds=ttl_seconds)
+    return await send_push(
+        fcm_token, title=title, body=body,
+        data={"type": "self_care_check"},
+        notification_tag="anbu_safety_net",
+        apns_collapse_id="anbu_self_care",
+        apns_expiration=int(time.time()) + int(ttl_seconds),
+        bulk=True,
+    )
+
+
+async def _push_android_v2(fcm_token: str, data: dict, *, title: str, body: str, ttl_seconds: int) -> bool:
+    """앱의 `onNotificationReceived()`가 알림을 바꿀 수 있는 메시지 1건. 앱이 답하지 못하면 title·body가 그대로 뜬다."""
+    if _get_messaging() is None:
+        return False
     message = {
         "token": fcm_token,
         "data": data,
@@ -466,8 +501,8 @@ async def push_android_v2_trigger(
             "remote_notification": {
                 "mutable_content": True,
                 "notification": {
-                    "title": get_message(locale, "push_subject_safety_net_title"),
-                    "body": get_message(locale, "push_subject_safety_net_body"),
+                    "title": title,
+                    "body": body,
                     "tag": "anbu_safety_net",
                     "channel_id": "anbu_alerts",
                     "sound": "default",
@@ -475,7 +510,7 @@ async def push_android_v2_trigger(
             },
         },
     }
-    prefix = f"[FCM v2] heartbeat_push_v2 ({fcm_token[:10]})"
+    prefix = f"[FCM v2] {data['type']} ({fcm_token[:10]})"
     try:
         status, text = await asyncio.get_running_loop().run_in_executor(
             _FCM_EXECUTOR, _send_android_v2_blocking, message

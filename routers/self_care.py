@@ -3,13 +3,15 @@
 앱이 알아듣는 상태 코드: 404 = 이 서버는 지원하지 않음(앱이 기능을 숨긴다) / 402 = 구독 필요 / 409 = 인원 한도 /
 410 = 다시 인증 / 429 = 너무 많음 / 400 = (인증번호 확인에서만) 번호가 틀림.
 """
+from datetime import datetime, timezone
+
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException
 
 from database import get_db
 from middleware.auth import require_guardian
-from models.self_care import ConfirmEmailIn, ConfirmEmailOut, SelfCareIn, VerifyEmailIn, VerifyEmailOut
-from services import self_care_crypto, self_care_service, self_care_verify
+from models.self_care import ConfirmAliveIn, ConfirmEmailIn, ConfirmEmailOut, SelfCareIn, VerifyEmailIn, VerifyEmailOut
+from services import self_care_alive, self_care_crypto, self_care_service, self_care_verify
 
 
 async def _require_enabled() -> None:
@@ -61,6 +63,16 @@ async def resume(
     db: asyncpg.Connection = Depends(get_db),
 ):
     return {"status": await self_care_service.set_paused(db, user["user_id"], False)}
+
+
+@router.post("/confirm")
+async def confirm(
+    body: ConfirmAliveIn = ConfirmAliveIn(),
+    user: dict = Depends(require_guardian),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    """본인이 앱을 열었거나 알림·[괜찮아요]를 눌렀다. 안부 보고(POST /heartbeat)가 아니다."""
+    return await self_care_alive.confirm_from_app(db, user["user_id"], body.locale, datetime.now(timezone.utc))
 
 
 @router.post("/verify-email", response_model=VerifyEmailOut)

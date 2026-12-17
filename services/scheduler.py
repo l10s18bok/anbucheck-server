@@ -3,6 +3,7 @@
 - 매 1분: heartbeat 미수신 경고 체크 (예약시각 +2h ~ +3h 창)
 - 매 1분: iOS heartbeat 트리거 푸시 (예약시각 ~ +30m 창)
 - 매 1분: Android 조기 미전송 알림 (예약시각 +60m ~ +90m 창, 미전송 대상)
+- 매 1분(30초): 셀프케어 날짜 세기와 매일 묻는 알림 (예약시각 +2h, services/self_care_daily.py)
 
 ⚠️ 위 세 잡은 "정확히 그 분"이 아니라 **창 + 슬롯 선점** 방식이다. 설계 근거와 불변 규칙은
 services/schedule_claim.py 상단 주석을 먼저 읽을 것.
@@ -39,11 +40,13 @@ from database import (
     LOCK_IOS_HB_TRIGGER,
     LOCK_EARLY_SAFETY_NET,
     LOCK_ANDROID_V2_TRIGGER,
+    LOCK_SELF_CARE,
 )
 from i18n.messages import get_message
 from services.alert_service import get_guardian_settings, should_send, should_push
 from services.heartbeat_service import _save_notification_event, _get_active_guardians, _get_invite_code, _push_to_guardians
-from services import db_outage
+from services import db_outage, self_care_daily
+from services.self_care_crypto import is_enabled as self_care_enabled
 from services.schedule_claim import (
     OFFSET_ANDROID_V2_TRIGGER,
     OFFSET_EARLY_NET,
@@ -96,10 +99,10 @@ MISSED_CHECK_TICK_BUDGET_S = 45
 # 보호자 알림은 별도 풀(_FCM_GUARDIAN_EXECUTOR)이라 이 잡들이 가득 차도 밀리지 않는다(2026-12-05).
 _PUSH_JOB_CONCURRENCY = int(os.getenv("FCM_THREADS", "20"))
 # 미수신 체크 동시 처리 수. 행마다 자기 DB 커넥션을 쓰므로 스케줄러 풀(database.py 주석 참조) 안에서 정한다.
-# ⚠️ 풀에서 락 커넥션 4개 + 여유 2개를 뺀 값을 넘지 않게 묶는다 — 넘으면 다른 잡의 락 획득이 시간 초과돼
-# "DB 응답 없음" 거짓 경보가 난다. (Railway 변수로 SCHED_POOL_MAX=10이 남아 있으면 4가 된다.)
+# ⚠️ 풀에서 락 커넥션 5개 + 여유 2개를 뺀 값을 넘지 않게 묶는다 — 넘으면 다른 잡의 락 획득이 시간 초과돼
+# "DB 응답 없음" 거짓 경보가 난다. (Railway 변수로 SCHED_POOL_MAX=10이 남아 있으면 3이 된다.)
 _SCHED_POOL_MAX = int(os.getenv("SCHED_POOL_MAX", "16"))
-MISSED_CHECK_CONCURRENCY = max(1, min(int(os.getenv("MISSED_CHECK_CONCURRENCY", "8")), _SCHED_POOL_MAX - 6))
+MISSED_CHECK_CONCURRENCY = max(1, min(int(os.getenv("MISSED_CHECK_CONCURRENCY", "8")), _SCHED_POOL_MAX - 7))
 
 
 def _singleton(lock_key: int):
@@ -249,7 +252,10 @@ async def _process_missed_heartbeat(db: asyncpg.Connection, row: dict) -> None:
     #    구독 만료여도 대상자에겐 "앱을 열어 안부를 보내달라"는 푸시가 전달되게 한다.
     #    스케줄러가 미수신일마다 하루 1회 발화하므로, 사용자가 무시하면 다음 날 같은
     #    시각에 재발송되어 기존 일일 로컬 안전망 알림의 "무시 시 반복"을 그대로 대체한다.
-    if row.get("platform") == "android" and row.get("fcm_token"):
+    #    셀프케어 사용자에게는 같은 시각에 '나를 위한 안부'의 묻는 알림이 가므로 이것은 보내지 않는다.
+    if row.get("platform") == "android" and row.get("fcm_token") and not await self_care_daily.will_ask(
+        db, user_id, now=datetime.now(timezone.utc), local_midnight=row.get("local_midnight") or datetime.now(timezone.utc),
+    ):
         from services.push_service import push_subject_safety_net
         await push_subject_safety_net(row["fcm_token"], row.get("locale") or "ko_KR")
 
@@ -449,6 +455,11 @@ async def job_cleanup_notifications() -> None:
         deleted = await cleanup_notifications(db, datetime.now(timezone.utc))
     if deleted:
         logger.info(f"[알림 정리] 삭제 완료 — {deleted}건")
+
+
+async def job_self_care() -> None:
+    """셀프케어 — 확인되지 않은 날을 세고 본인에게 묻는다."""
+    await self_care_daily.run(datetime.now(timezone.utc))
 
 
 # ─────────────────────────────────────────────────────────────
@@ -943,6 +954,9 @@ def setup_scheduler() -> AsyncIOScheduler:
         "켜짐" if ENABLE_ANDROID_V2_TRIGGER else "꺼짐",
         "v2 지원 전 기기" if _android_v2_all_devices() else "시험 모드 기기만",
     )
+    if self_care_enabled():
+        scheduler.add_job(_singleton(LOCK_SELF_CARE)(job_self_care), CronTrigger(second=30), id="self_care", replace_existing=True)
+        logger.info("스케줄러 등록: 셀프케어 날짜 세기 — 매 분 30초 실행(예약시각 +2h)")
     # 40초: 0초(미수신·조기 미전송·v2)·15초(iOS 트리거) 잡과 겹치지 않게 한다.
     scheduler.add_job(_singleton(LOCK_CLEANUP_NOTI)(job_cleanup_notifications), CronTrigger(minute="*/15", second=40), id="cleanup_noti", replace_existing=True)
     logger.info("스케줄러 등록: 알림 정리 — 15분마다(대상자·보호자 모두 자정이 지난 알림)")

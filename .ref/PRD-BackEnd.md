@@ -821,6 +821,7 @@ Response: 200 OK
 | --- | --- |
 | `GET·PUT·DELETE /api/v1/self-care` | 조회 / 등록·수정 / 그만두기(연락처·글 즉시 삭제, 거절 기록은 유지) |
 | `POST /self-care/pause`·`/resume` | 잠시 멈추기 / 다시 시작(오늘부터 새로 센다) |
+| `POST /self-care/confirm` | 본인 확인(앱 열기·알림 누르기·[괜찮아요]) `{locale}` → `{missed_days, message, contact_sent_at, safe_sent}`. `missed_days`는 **확인되기 전의 날수**, `message`가 비면 앱이 자기 문구를 쓴다. 미등록 404. 멈춘 상태는 풀지 않는다 |
 | `POST /self-care/verify-email` | 인증번호 메일(앱 언어, 20개 언어. 링크 없음) → `{cooldown, expires}`. 6자리·10분·60초 뒤 다시 받기, 24시간에 사용자별·주소별 10통 |
 | `POST /self-care/verify-email/confirm` | → `{token}`(24시간 유효). 틀림 400 · 만료 410 · 5번 틀림 429 |
 
@@ -830,7 +831,8 @@ Response: 200 OK
 - **`contacts: []`(solo):** 다른 사람에게 연락하지 않기. 저장된 이메일·닉네임·글·날짜·동의를 지운다.
 - **개인정보:** 이메일·닉네임·글·위치는 `SELF_CARE_ENC_KEY`로 암호화해 저장하고, 비교용 값은 열쇠를 넣은 해시로만 둔다. 로그·Discord에 남기지 않는다.
 - **안부와 별개:** `devices`·`alerts`·`last_seen`을 바꾸지 않는다.
-- **아직 없는 것:** 최종보고 §6-3~6-6의 나머지 전부 — 날짜 세기와 발송(`job_self_care`, 그때까지 `missed_days`는 0), `confirm`·`message`·`test-email`·`preview`·`check-email`·거절 페이지, 기존 API(`/devices/me`·`/emergency`·`/location-share`·`/heartbeat`)와의 연결, 문자·전화.
+- **날짜 세기와 매일 묻는 알림:** §6.8. `POST /heartbeat`의 `suspicious=false` 안부(회복·수동·지난 기록 포함)도 본인 확인이다(`services/self_care_alive.py`).
+- **아직 없는 것:** 본인 메일·연락 메일·무사 메일(연락할 시각 `contact_due_at`은 정해 두지만 **보내는 코드가 없다**), 확인·거절 페이지, `message`·`test-email`·`preview`·`check-email`, 기존 API(`/devices/me`·`/emergency`·`/location-share`)와의 연결, 대량 발송 차단, 문자·전화. **이것들이 끝나기 전에 `SELF_CARE_ENABLED`를 켜지 말 것** — 알림은 "연락드릴게요"라고 하는데 연락이 나가지 않는다.
 
 
 ### 4.8 구독 상태 확인 (보호자용) 
@@ -1832,7 +1834,7 @@ CREATE TABLE IF NOT EXISTS guardian_notification_settings (
 );
 ```
 
-**나를 위한 안부(셀프케어) 표 5개** — `self_care`, `self_care_contacts`, `self_care_refusals`, `self_care_messages`, `self_care_email_codes`. 열 설명은 `database.py`의 `_create_self_care_tables`. `*_enc` 열은 암호문이다.
+**나를 위한 안부(셀프케어) 표 7개** — `self_care`, `self_care_contacts`, `self_care_refusals`, `self_care_messages`, `self_care_email_codes`, `self_care_clock`·`self_care_outages`(날짜 세기가 멈췄던 구간). 열 설명은 `database.py`의 `_create_self_care_tables`. `*_enc` 열은 암호문이다.
 
 **알림 아키텍처 설계 원칙:**
 - 알림 이벤트는 **대상자 중심**으로 1건만 저장 (이전: 보호자마다 각각 저장)
@@ -2000,7 +2002,7 @@ Nms`, 기기별로는 `send_push`가 `subject_safety_net (토큰 앞 10자)`를 
 > | tick 1회 누락(배포·재시작·지연) | 그 분 집단 **영구 누락** | 창 안이면 다음 tick이 이어받음(최대 +1분) |
 > | 중복 방지 | advisory lock(겹쳐 도는 것만 막음) | `devices.{ios_trigger,early_net,missed_check}_slot`(그날 슬롯의 UTC 시각)을 `UPDATE … RETURNING`으로 선점 — 레플리카가 몇 개든 한 슬롯은 한 번 |
 > | 처리 직전 재확인 | 없음(SELECT 후 순차 처리 → 뒤쪽 행이 오발송) | 선점 UPDATE의 `last_seen < 로컬자정` + 미수신 체크는 행 처리 직전 재조회 |
-> | 처리 방식 | 순차 `await` | 푸시 잡 동시성 20(FCM 스레드풀), 미수신 체크 동시성 8(2026-11-30, 5→8 — `SCHED_POOL_MAX - 6` 이하로 묶임, 행마다 자기 커넥션, 사용자 단위 직렬화) |
+> | 처리 방식 | 순차 `await` | 푸시 잡 동시성 20(FCM 스레드풀), 미수신 체크 동시성 8(2026-11-30, 5→8 — `SCHED_POOL_MAX - 7` 이하로 묶임, 행마다 자기 커넥션, 사용자 단위 직렬화) |
 > | 한 tick 상한 | 없음 | 푸시 잡 1,500건 선점 / 미수신은 300건씩 **40초까지 반복**(2026-11-30 — 예전엔 tick당 300건 고정이라 대량 미수신일에 30분 창이 끝나 그날 보호자 경고가 누락될 수 있었다). 나머지는 다음 tick이 창 안에서 처리 |
 >
 > **표시는 날짜가 아니라 슬롯 시각이다 — 되돌리지 말 것.** 날짜로 저장하면 예약시각을 18:00→21:00으로 바꾼 날 21:00 트리거가 나가지 않는다.
@@ -2296,6 +2298,18 @@ print(f'통과 {ok}건'); [print(' ✗', b) for b in bad]
 
 ---
 
+
+### 6.8 나를 위한 안부 — 날짜 세기와 매일 묻는 알림 (매 1분, 30초)
+> `services/self_care_daily.py` / 락 `LOCK_SELF_CARE=9` / `SELF_CARE_ENABLED`가 켜져 있을 때만 등록된다
+
+- **판정:** 예약시각 +2시간이 지났는데 `self_care.last_proof_at`이 기기 현지 오늘이 아니면 `missed_days`를 하루 더한다. 안부가 안 온 날과 흔적 없는 안부만 온 날을 함께 센다. 배터리는 보지 않는다.
+- **하루 한 번:** 센 날짜는 `last_counted_date`, 알림을 보낸 날짜는 `push_day`. FCM이 받지 않으면 센 뒤 30분 동안 알림만 다시 보낸다.
+- **세지 않는 사람:** 멈춤, 내 체험·구독 끝남, 대상자 기능 꺼짐. **세지 않는 날:** 예약시각 ~ +2시간 사이에 서버가 30분 넘게 멈췄던 날, 자정까지 판정하지 못한 날.
+- **알림:** type `self_care_check`. Android는 v2(태그 `anbu_safety_net`), iPhone은 `apns-collapse-id=anbu_self_care`. 문구 순서는 `pick_message`, 원문은 앱 저장소 `.ref/나를-위한-안부-화면과-문구.md` §1. 이 알림이 가는 사람에게는 §6.1의 +2시간 Android 안내를 보내지 않는다(+60분 안내와 보호자 경고는 그대로).
+- **연락할 시각:** N일째에 `contact_due_at` = 다음 날 현지 09:00. 연락받을 분이 없거나 모두 거절했으면 정하지 않고, 알림에서도 연락을 예고하지 않는다.
+- **확인되면:** `missed_days` 0, `contact_due_at` 비움. 늦게 온 지난 기록은 그 날짜까지만 확인된 것으로 보고 그 뒤에 센 날은 남긴다.
+
+---
 
 ## 7. 인증
 
@@ -2731,7 +2745,7 @@ CMD ["python", "main.py"]
 
 | 항목 | 변경 | 근거 |
 |---|---|---|
-| API / 스케줄러 풀 분리 | `database.py`: API 풀(`DB_POOL_MAX`, 기본 10) + 스케줄러 풀(`SCHED_POOL_MAX`, 기본 16 — 2026-11-30 10→16: 매분 잡 4개의 락 커넥션 4 + 미수신 체크 동시성 8 + 여유 4). 인스턴스당 총량 = 합. **(인스턴스×워커×합)이 Postgres `max_connections` 이하여야 한다** | 풀 하나를 같이 쓰면 API 폭주가 잡의 쿼리를 다음 분으로 밀어 그 분 집단이 누락될 수 있었다 |
+| API / 스케줄러 풀 분리 | `database.py`: API 풀(`DB_POOL_MAX`, 기본 10) + 스케줄러 풀(`SCHED_POOL_MAX`, 기본 16 — 2026-11-30 10→16: 매분 잡 5개의 락 커넥션 5 + 미수신 체크 동시성 8 + 여유 3). 인스턴스당 총량 = 합. **(인스턴스×워커×합)이 Postgres `max_connections` 이하여야 한다** | 풀 하나를 같이 쓰면 API 폭주가 잡의 쿼리를 다음 분으로 밀어 그 분 집단이 누락될 수 있었다 |
 | 풀 획득 타임아웃 | `DB_ACQUIRE_TIMEOUT`(기본 10초) 초과 시 **503 + `Retry-After: 5`** | 무한 대기하면 클라이언트가 이미 포기한 요청을 서버가 끝까지 처리해 재시도 폭주로 번진다 |
 | heartbeat 푸시를 응답 뒤로 | `push_service.begin/spawn_deferred_pushes`. 설정 조회 등 DB는 요청 안에서 끝내고 **발송만** 백그라운드. 종료 시 `drain_background_pushes`가 DB 풀 닫기 전에 대기 | 예전엔 FCM 왕복(수백 ms) 내내 DB 커넥션을 쥐어 풀이 처리량 천장이었다 |
 | FCM 전용 스레드풀 | `FCM_THREADS`(기본 20), `FCM_HTTP_TIMEOUT`(기본 10초, SDK 기본 120초) | 기본 executor는 `cpu+4`라 사양에 따라 달라지고 다른 `to_thread`와 풀을 나눠 썼다 |

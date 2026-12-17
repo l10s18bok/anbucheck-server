@@ -11,7 +11,8 @@ from i18n.messages import get_message
 from services import alert_service, push_service
 from services.alert_service import get_guardian_settings, should_send, should_push
 from services.activity_level import daily_activity_tier
-from services.heartbeat_keys import is_backfill, is_recovery_key
+from services.heartbeat_keys import intended_date, is_backfill, is_recovery_key
+from services.self_care_alive import confirm_from_heartbeat
 from services.timezone_sync import validated_new_timezone
 
 
@@ -431,6 +432,12 @@ async def process_heartbeat(db: asyncpg.Connection, user_id: int, payload: dict)
                    WHERE user_id = $3 AND device_id = $4""",
                 battery_level, now_dt, user_id, device_id,
             )
+
+        # 셀프케어 — 사람 흔적이 있는 안부(회복·수동·지난 기록 포함)는 본인 확인이다. 안부 저장과 함께 남아야 재전송이
+        # 위 중복 검사에 걸려도 확인이 사라지지 않는다. 실패해도 안부는 저장된다(함수가 예외를 삼킨다).
+        if not suspicious:
+            await confirm_from_heartbeat(
+                db, user_id, now=now_dt, past_day=intended_date(scheduled_key) if backfill else None, tz=device_tz)
 
     # Android FCM v2 기기별 자동 제외(③, services/android_v2.py) — **새로 기록된 당일 자동 안부만**.
     # 수동 보고·지난 기록·회복 신호는 "오늘 v2가 불렸나"를 대표하지 않는다. 트랜잭션 밖에서 하는 이유:

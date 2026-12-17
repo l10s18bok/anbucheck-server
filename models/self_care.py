@@ -42,3 +42,7 @@ class ConfirmEmailIn(BaseModel):
 
 class ConfirmEmailOut(BaseModel):
     token: str  # PUT /self-care의 email_token
+
+
+class ConfirmAliveIn(BaseModel):
+    locale: str | None = Field(default=None, max_length=32)

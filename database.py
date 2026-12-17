@@ -22,10 +22,10 @@ _sched_pool: asyncpg.Pool | None = None    # 스케줄러 전용 (아래 주석 
 #    (인스턴스 수 × 워커 수 × 이 값)이 Postgres max_connections를 넘지 않게 운영에서 조정할 것.
 #    넘으면 기동 시 "too many connections"로 죽는다.
 #
-# 스케줄러 풀 크기 근거: 매분 도는 잡 4개(미수신 체크·iOS 트리거·+60m·v2)가 실행 내내 락 커넥션을
-# 1개씩 쥔다(4) + 미수신 체크 병렬도(MISSED_CHECK_CONCURRENCY, 기본 8) + 푸시 잡의 선점·해제 쿼리 여유 4 = 16.
+# 스케줄러 풀 크기 근거: 매분 도는 잡 5개(미수신 체크·iOS 트리거·+60m·v2·셀프케어)가 실행 내내 락 커넥션을
+# 1개씩 쥔다(5) + 미수신 체크 병렬도(MISSED_CHECK_CONCURRENCY, 기본 8) + 푸시 잡의 선점·해제 쿼리 여유 3 = 16.
 # ⚠️ 모자라면 다른 잡의 락 획득이 SCHED_LOCK_TIMEOUT을 넘겨 **"DB 응답 없음" 거짓 경보**가 난다 — 병렬도를
-# 올리려면 이 값부터 올린다(scheduler.py가 병렬도를 `SCHED_POOL_MAX - 6` 이하로 묶는다).
+# 올리려면 이 값부터 올린다(scheduler.py가 병렬도를 `SCHED_POOL_MAX - 7` 이하로 묶는다).
 # ─────────────────────────────────────────────────────────────
 
 # API 요청이 풀 커넥션을 기다리는 최대 시간(초). 넘으면 503으로 거절한다.
@@ -51,6 +51,7 @@ LOCK_CLEANUP_LOGS = 5        # heartbeat_logs 30일 초과 삭제
 LOCK_IOS_HB_TRIGGER = 6      # iOS 예약시각 heartbeat 트리거 푸시
 LOCK_EARLY_SAFETY_NET = 7    # Android 예약시각 +60m 조기 미전송 알림
 LOCK_ANDROID_V2_TRIGGER = 8  # Android FCM v2 구제 트리거(예약시각 +10m, 미전송 기기만)
+LOCK_SELF_CARE = 9           # 셀프케어 날짜 세기와 매일 묻는 알림(예약시각 +2h)
 
 # 스케줄러 락 단계(커넥션 획득 + pg_try_advisory_lock)의 시간 상한(초).
 # 락 쿼리는 가장 가벼운 쿼리라 정상이면 수 ms다. 이 상한을 넘으면 DB(또는 그 사이 내부망)가
@@ -689,7 +690,9 @@ CREATE TABLE IF NOT EXISTS self_care (
     contact_after_days SMALLINT CHECK (contact_after_days BETWEEN 2 AND 90),
     last_proof_at      TIMESTAMPTZ NOT NULL,
     missed_days        SMALLINT NOT NULL DEFAULT 0,
-    last_counted_date  DATE,
+    last_counted_date  DATE,        -- 마지막으로 센(또는 장애로 건너뛴) 기기 현지 날짜
+    counted_at         TIMESTAMPTZ,
+    push_day           DATE,        -- 매일 묻는 알림을 끝낸 현지 날짜
     contact_due_at     TIMESTAMPTZ,
     contact_sent_at    TIMESTAMPTZ,
     consent_version    INTEGER,
@@ -738,6 +741,19 @@ CREATE TABLE IF NOT EXISTS self_care_messages (
 """)
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_self_care_messages_user ON self_care_messages (user_id, created_at)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_self_care_messages_to ON self_care_messages (to_hash, created_at)")
+    # 날짜 세기가 마지막으로 돈 시각과, 30분 넘게 멈췄던 구간. 우리가 안부를 받지 못한 날을 본인 탓으로 세지 않으려고 쓴다.
+    await conn.execute("""
+CREATE TABLE IF NOT EXISTS self_care_clock (
+    id           SMALLINT PRIMARY KEY CHECK (id = 1),
+    last_tick_at TIMESTAMPTZ NOT NULL
+)
+""")
+    await conn.execute("""
+CREATE TABLE IF NOT EXISTS self_care_outages (
+    started_at TIMESTAMPTZ PRIMARY KEY,
+    ended_at   TIMESTAMPTZ NOT NULL
+)
+""")
     # 내 이메일 인증번호 — 한 사람에 마지막 1건. 주소와 번호는 해시로만 둔다.
     await conn.execute("""
 CREATE TABLE IF NOT EXISTS self_care_email_codes (
