@@ -13,8 +13,8 @@ from database import get_db
 from middleware import rate_limit
 from middleware.auth import require_guardian
 from models.self_care import (
-    CheckEmailIn, CheckEmailOut, ConfirmAliveIn, ConfirmEmailIn, ConfirmEmailOut, SelfCareIn, SendMessageIn,
-    VerifyEmailIn, VerifyEmailOut,
+    CheckEmailIn, CheckEmailOut, ConfirmAliveIn, ConfirmEmailIn, ConfirmEmailOut, PreviewOut, SelfCareIn,
+    SendMessageIn, VerifyEmailIn, VerifyEmailOut,
 )
 from services import (
     self_care_alive, self_care_crypto, self_care_domain, self_care_message, self_care_service, self_care_verify,
@@ -122,3 +122,23 @@ async def send_message(
     """[저장된 메시지 보내기]. 한 통이라도 실제로 나갔을 때만 200이다."""
     await self_care_message.send_message(db, user["user_id"], body.message, datetime.now(timezone.utc))
     return {"sent": True}
+
+
+@router.post("/test-email")
+async def send_test_email(
+    user: dict = Depends(require_guardian),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    """[내 이메일로 시험 메일 받기] — 저장된 내용으로. 실제로 나갔을 때만 200이다."""
+    await self_care_message.send_test(db, user["user_id"], datetime.now(timezone.utc))
+    return {"sent": True}
+
+
+@router.post("/preview", response_model=PreviewOut)
+async def preview(
+    body: SelfCareIn,
+    user: dict = Depends(require_guardian),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    """연락받을 분께 갈 메일 — 화면에 쓰던 내용으로 만들고 저장하지 않는다."""
+    return await self_care_message.preview(db, user["user_id"], body)

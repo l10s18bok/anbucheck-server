@@ -1,4 +1,4 @@
-"""셀프케어 메일의 제목과 본문 — 본인에게 묻는 메일, 연락 메일, 저장된 메시지 메일.
+"""셀프케어 메일의 제목과 본문 — 본인에게 묻는 메일, 연락 메일, 저장된 메시지 메일, 시험 메일.
 
 글자만 있는 본문과 단순한 HTML을 함께 만든다. 그림·열람 추적은 넣지 않는다(스팸으로 분류되기 쉽다).
 문구는 확정본이다(앱 저장소 `.ref/나를-위한-안부-최종보고.md` §3). ⚠️ 받는 분께 시키는 말투("…해 주세요")와 긴급 번호
@@ -46,7 +46,9 @@ def _p(text: str) -> str:
     return f'<p style="margin:0 0 20px">{escape(text).replace(chr(10), "<br>")}</p>'
 
 
-def _a(url: str, label: str, style: str = _LINK) -> str:
+def _a(url: str | None, label: str, style: str = _LINK) -> str:
+    if url is None:
+        return f'<span style="{style};text-decoration:underline">{escape(label)}</span>'
     return f'<a href="{escape(url)}" style="{style}">{escape(label)}</a>'
 
 
@@ -67,7 +69,8 @@ def ask_mail(locale: str, nickname: str, missed: int, contact_day: date, *, last
 
 
 def contact_mail(
-    locale: str, nickname: str, missed: int, message: str, *, location: tuple[str, datetime] | None, refuse_url: str
+    locale: str, nickname: str, missed: int, message: str, *, location: tuple[str | None, datetime] | None,
+    refuse_url: str | None
 ) -> Mail:
     """소식이 끊겨 연락받을 분께."""
     return _to_contact(
@@ -89,20 +92,36 @@ def message_mail(
         subject=get_message(locale, "mail_self_care_message_subject", name=nickname), intro=intro)
 
 
-def _to_contact(
-    locale: str, nickname: str, message: str, location: tuple[str, datetime] | None, refuse_url: str, *,
-    subject: str, intro: str
+def trial_mail(
+    locale: str, nickname: str, days: int, message: str, *, location: tuple[str, datetime] | None
 ) -> Mail:
-    """location은 (지도 주소, 저장한 시각 — 본인 시간대). 글 상자 밖에 둬서 글 속 주소와 섞이지 않게 한다."""
+    """연락받을 분께 갈 메일을 본인이 미리 받아 보는 것. 제목에도 시험임을 적고, 거절은 누를 수 없게 글자로만 둔다."""
+    mark = get_message(locale, "mail_self_care_test_mark")
+    subject = get_message(locale, "mail_self_care_contact_subject", name=nickname, days=days)
+    return _to_contact(
+        locale, nickname, message, location, None, subject=f"[{mark}] {subject}",
+        intro=get_message(locale, "mail_self_care_contact_intro", name=nickname, days=days),
+        above=get_message(locale, "mail_self_care_test_intro"))
+
+
+def _to_contact(
+    locale: str, nickname: str, message: str, location: tuple[str | None, datetime] | None, refuse_url: str | None, *,
+    subject: str, intro: str, above: str | None = None
+) -> Mail:
+    """location은 (지도 주소, 저장한 시각 — 본인 시간대). 글 상자 밖에 둬서 글 속 주소와 섞이지 않게 한다.
+    주소가 None이면(미리 보기, 시험 메일의 거절) 누를 수 없는 글자로만 적는다."""
     refuse = get_message(locale, "mail_self_care_refuse")
     text, parts = [intro, f"─────────\n{message}\n─────────"], [
         _p(intro), f'<div style="{_QUOTE}" dir="auto">{escape(message)}</div>']
+    if above:
+        text.insert(0, above)
+        parts.insert(0, f'<p style="margin:0 0 28px;font-weight:700;color:#4355b9">{escape(above)}</p>')
     if location:
         url, at = location
         label, when = get_message(locale, "mail_self_care_location_link"), month_day_time(locale, at)
         note = get_message(locale, "mail_self_care_location_note", name=nickname)
-        text.append(f"📍 {label} · {when}\n{url}\n{note}")
+        text.append("\n".join(x for x in (f"📍 {label} · {when}", url, note) if x))
         parts.append(f'<p style="margin:0 0 20px">📍 {_a(url, label)} · {escape(when)}<br>{escape(note)}</p>')
-    text.append(f"[{refuse}]\n{refuse_url}\n")
+    text.append(f"[{refuse}]\n{refuse_url}\n" if refuse_url else f"{refuse}\n")
     parts.append(f'<p style="{_SMALL}">{_a(refuse_url, refuse, "color:#6b6f7a")}</p>')
     return Mail(subject=subject, text="\n\n".join(text), html=_html(locale, parts))

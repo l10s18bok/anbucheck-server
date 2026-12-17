@@ -21,7 +21,7 @@ _DEFAULT_FROM = "Anbu <no-reply@mail.averic.co.kr>"
 _DEFAULT_URL = "https://api.resend.com/emails"
 _TIMEOUT_SECONDS = 8
 
-# 요청 안에서 보내는 동안(인증번호, 저장된 메시지)에는 그 요청이 DB 커넥션을 쥐고 있다. 업체가 느려져도 안부 수신이 쓸
+# 요청 안에서 보내는 동안(인증번호, 저장된 메시지, 시험 메일)에는 그 요청이 DB 커넥션을 쥐고 있다. 업체가 느려져도 안부 수신이 쓸
 # 커넥션(기본 10개)을 다 차지하지 않게 동시에 보내는 수를 묶고, 넘치면 기다리지 않고 거절한다.
 _MAX_IN_REQUEST = 3
 _in_request = 0

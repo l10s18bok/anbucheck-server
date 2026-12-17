@@ -7,6 +7,7 @@
 · 연락 메일(contact): 연락할 시각이 지나면 곳마다 한 통. 한 통도 나가지 못했으면 다음 날 다시 예정이 잡힌다.
 
 · 저장된 메시지(message): 본인이 누른 것. 첫 통은 요청 안에서 보내고(self_care_message) 나머지만 여기서 보낸다.
+  시험 메일(test)은 한 통뿐이라 요청 안에서 끝난다.
 
 끊긴 소식을 알리는 메일은 곳마다 한 통뿐이다. 본인이 확인돼도 다시 보내지 않는다(2026-12-17 결정).
 
@@ -113,7 +114,12 @@ async def mail_contacts(db: asyncpg.Connection, user_id: int) -> list[str]:
 
 def last_location(row: asyncpg.Record) -> tuple[str, datetime] | None:
     """(지도 주소, 저장한 시각 — 본인 시간대). 저장한 위치가 없거나 넣지 않기로 했으면 None."""
-    if not row["include_location"] or not row["last_location_enc"]:
+    return saved_location(row) if row["include_location"] else None
+
+
+def saved_location(row: asyncpg.Record) -> tuple[str, datetime] | None:
+    """넣기로 했는지는 보지 않는다 — 미리 보기는 저장된 값이 아니라 화면의 체크를 따른다."""
+    if not row["last_location_enc"]:
         return None
     loc = decrypt_json(row["last_location_enc"])
     at = datetime.fromisoformat(loc["captured_at"].replace("Z", "+00:00")).astimezone(_zone(row["tz"]))

@@ -52,6 +52,11 @@ class CheckEmailOut(BaseModel):
     deliverable: bool
 
 
+class PreviewOut(BaseModel):
+    subject: str
+    body: str
+
+
 class SendMessageIn(BaseModel):
     message: str | None = Field(default=None, max_length=5000)  # 없으면 저장된 글
 

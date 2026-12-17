@@ -12,7 +12,7 @@ from services.self_care_crypto import decrypt_json, encrypt_json
 from tests.test_schedule_claim_pg import pytestmark, run  # noqa: F401
 from tests.test_self_care_daily_pg import SEOUL, beat, pushes, row, start, with_db  # noqa: F401
 from tests.test_self_care_mail_pg import HER, HIM, add_contact, link, mails, page
-from tests.test_self_care_pg import SC, FakeResend, call, env  # noqa: F401
+from tests.test_self_care_pg import BODY, SC, FakeResend, add_me, call, env  # noqa: F401
 
 PATH = f"{SC}/message"
 
@@ -199,4 +199,67 @@ def test_seventy_mails_a_day_is_told_once(monkeypatch):
         await add(db, 9, day + timedelta(days=2))
         await guard.check_daily_mail(day + timedelta(days=2, hours=1))
         assert len(alerts) == 2
+    with_db(body)
+
+
+# ─────────────────────────── 시험 메일·미리 보기 ───────────────────────────
+
+WHERE = {"lat": 37.5, "lng": 127.1, "accuracy": 20, "captured_at": "2026-12-14T05:10:00Z"}
+
+
+def test_test_mail_shows_me_what_they_would_get_and_cannot_refuse(monkeypatch):
+    async def body(db):
+        uid, token = await start(db)
+        await db.execute("UPDATE self_care SET last_location_enc = $1", encrypt_json(WHERE))
+        before = await row(db, uid)
+        assert await call("POST", f"{SC}/test-email", token) == (200, {"sent": True})
+        (m,) = mails()
+        assert m["to"] == [f"me{uid}@example.com"]
+        assert m["subject"] == "[시험] [안부] 길동님의 안부가 5일째 확인되지 않았습니다"
+        assert m["text"].startswith("시험 메일입니다. 연락받을 분께는 이렇게 전달됩니다.\n\n길동님의 안부가 5일째 확인되지 않았습니다.\n")
+        assert "maps/search" in m["text"] and m["text"].endswith("\n\n더 이상 받지 않기\n")
+        assert "/c/" not in m["text"] + m["html"] and await db.fetchval("SELECT count(*) FROM self_care_links") == 0
+        assert dict(await row(db, uid)) == dict(before)
+        assert (await call("POST", PATH, token, {"message": "하나"}))[0] == 200  # 메시지 횟수와 서로 따로 센다
+        for _ in range(4):
+            assert (await call("POST", f"{SC}/test-email", token))[0] == 200
+        assert (await call("POST", f"{SC}/test-email", token))[0] == 409 and len(mails()) == 6
+        assert (await call("POST", PATH, token, {}))[0] == 200
+
+        _, solo = await start(db, after=None)
+        assert (await call("POST", f"{SC}/test-email", solo))[0] == 400
+        _, late = await start(db, days=-1)
+        assert (await call("POST", f"{SC}/test-email", late))[0] == 402
+        _, down = await start(db)
+        FakeResend.fail = (500, "x")
+        assert (await call("POST", f"{SC}/test-email", down))[0] == 503
+        FakeResend.fail = None
+        await outbox.send_waiting(soon(60))
+        assert len(mails()) == 7  # 실패했다고 답한 것은 나중에도 나가지 않는다
+    with_db(body)
+
+
+def test_preview_is_the_contact_mail_without_addresses_and_saves_nothing():
+    async def body(db):
+        _, new = await add_me(db)
+        ask = {**BODY, "contact_after_days": 7, "email_token": None, "consent_version": None}
+        code, got = await call("POST", f"{SC}/preview", new, ask)
+        assert code == 200 and got == {
+            "subject": "[안부] 길동님의 안부가 7일째 확인되지 않았습니다",
+            "body": "길동님의 안부가 7일째 확인되지 않았습니다.\n아래는 길동님이 이런 경우 미리 작성한 글입니다.\n\n"
+                    "─────────\n영희야, 전화해 줘.\n─────────\n\n더 이상 받지 않기"}
+        assert await db.fetchval("SELECT count(*) FROM self_care") == await db.fetchval("SELECT count(*) FROM self_care_links") == 0
+
+        uid, token = await start(db)
+        await db.execute("UPDATE self_care SET last_location_enc = $1", encrypt_json(WHERE))
+        got = (await call("POST", f"{SC}/preview", token, {**ask, "message": "고치는 중"}))[1]
+        assert "고치는 중" in got["body"] and "http" not in got["body"]
+        assert "📍 마지막 위치 확인 · 12월 14일 오후 2:10\n길동님이 마지막으로" in got["body"]
+        assert "📍" not in (await call("POST", f"{SC}/preview", token, {**ask, "include_location": False}))[1]["body"]
+        await db.execute("UPDATE self_care SET include_location = FALSE")  # 저장된 값이 아니라 화면의 체크를 따른다
+        assert "📍" in (await call("POST", f"{SC}/preview", token, ask))[1]["body"]
+        assert decrypt_json((await row(db, uid))["profile_enc"])["message"] == "전화해 줘."
+        for bad in ({"message": "naver.com"}, {"nickname": " "}, {"contact_after_days": 1}, {"contacts": []}):
+            assert (await call("POST", f"{SC}/preview", token, {**ask, **bad}))[0] == 400
+        assert mails() == []
     with_db(body)
