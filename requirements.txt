@@ -8,6 +8,8 @@ python-dotenv==1.1.*
 tzdata>=2025.1
 # 셀프케어 개인정보 암호화(services/self_care_crypto.py)
 cryptography>=44
+# 연락받을 분 이메일의 @ 뒤쪽 조회(services/self_care_domain.py)
+dnspython==2.8.*
 # 인앱 결제 영수증 검증
 app-store-server-library>=1.4
 google-api-python-client>=2.140

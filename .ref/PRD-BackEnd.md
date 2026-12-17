@@ -824,6 +824,7 @@ Response: 200 OK
 | `POST /self-care/confirm` | 본인 확인(앱 열기·알림 누르기·[괜찮아요]) `{locale}` → `{missed_days, message, contact_sent_at}`. `missed_days`는 **확인되기 전의 날수**, `message`가 비면 앱이 자기 문구를 쓴다. 미등록 404. 멈춘 상태는 풀지 않는다 |
 | `POST /self-care/verify-email` | 인증번호 메일(앱 언어, 20개 언어. 링크 없음) → `{cooldown, expires}`. 6자리·10분·60초 뒤 다시 받기, 24시간에 사용자별·주소별 10통 |
 | `POST /self-care/verify-email/confirm` | → `{token}`(24시간 유효). 틀림 400 · 만료 410 · 5번 틀림 429 |
+| `POST /self-care/check-email` | 연락받을 분 주소 `{email}` → `{deliverable}`. @ 뒤쪽의 DNS만 본다(MX, 없으면 A·AAAA). 없는 도메인·메일을 받지 않는다는 선언(`MX 0 .`)만 `false`, 3초 초과·DNS 장애는 `true`. 사용자별 1분 20번(`services/self_care_domain.py`) |
 
 - **대상:** 보호자 역할만(S 모드는 403). 저장은 대상자 기능(`invite_code`)이 켜져 있어야 한다.
 - **상태 코드:** 404 기능 꺼짐 · 402 내 체험·구독 끝남 · 409 인원 한도 · 410 이메일 다시 인증(확인표 없음·만료·다른 주소 모두).
@@ -833,7 +834,7 @@ Response: 200 OK
 - **안부와 별개:** `devices`·`alerts`·`last_seen`을 바꾸지 않는다.
 - **날짜 세기와 매일 묻는 알림:** §6.8. `POST /heartbeat`의 `suspicious=false` 안부(회복·수동·지난 기록 포함)도 본인 확인이다(`services/self_care_alive.py`).
 - **본인·연락 메일과 확인 페이지:** §6.9.
-- **아직 없는 것:** 거절 페이지의 안내 문구(지금은 버튼만 있다), `message`·`test-email`·`preview`·`check-email`, 기존 API(`/devices/me`·`/emergency`·`/location-share`)와의 연결, 대량 발송 차단, 문자·전화. **이것들이 끝나기 전에 `SELF_CARE_ENABLED`를 켜지 말 것** — 특히 대량 발송 차단이 없으면 우리 쪽 장애가 거짓 연락으로 이어질 수 있다.
+- **아직 없는 것:** `message`·`test-email`·`preview`, 기존 API(`/devices/me`·`/emergency`·`/location-share`)와의 연결, 하루 70통 알림, 문자·전화. **문자·전화를 뺀 나머지가 끝나기 전에 `SELF_CARE_ENABLED`를 켜지 말 것.**
 
 
 ### 4.8 구독 상태 확인 (보호자용) 

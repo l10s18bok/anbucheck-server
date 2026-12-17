@@ -8,10 +8,15 @@ from datetime import datetime, timezone
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException
 
+from config import CHECK_EMAIL_RATE_LIMIT
 from database import get_db
+from middleware import rate_limit
 from middleware.auth import require_guardian
-from models.self_care import ConfirmAliveIn, ConfirmEmailIn, ConfirmEmailOut, SelfCareIn, VerifyEmailIn, VerifyEmailOut
-from services import self_care_alive, self_care_crypto, self_care_service, self_care_verify
+from models.self_care import (
+    CheckEmailIn, CheckEmailOut, ConfirmAliveIn, ConfirmEmailIn, ConfirmEmailOut, SelfCareIn, VerifyEmailIn, VerifyEmailOut,
+)
+from services import self_care_alive, self_care_crypto, self_care_domain, self_care_service, self_care_verify
+from services.self_care_rules import clean_email
 
 
 async def _require_enabled() -> None:
@@ -91,3 +96,15 @@ async def confirm_email(
     db: asyncpg.Connection = Depends(get_db),
 ):
     return {"token": await self_care_verify.confirm_code(db, user["user_id"], body.email, body.code)}
+
+
+@router.post("/check-email", response_model=CheckEmailOut)
+async def check_email(
+    body: CheckEmailIn,
+    user: dict = Depends(require_guardian),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    """연락받을 분을 추가하거나 바꿀 때 한 번 — @ 뒤쪽이 메일을 받는 곳인지. 메일은 보내지 않는다."""
+    email = clean_email(body.email)
+    await rate_limit.enforce(db, f"self_care_check_email:{user['user_id']}", CHECK_EMAIL_RATE_LIMIT)
+    return {"deliverable": await self_care_domain.can_receive(email)}
