@@ -185,6 +185,8 @@ def test_stop_silences_everything_but_keeps_counting(alerts, pushes):
         assert mails() == []
         await days_pass(1, CHECK + 2 * DAY)
         assert len(pushes) == before + 1
+        assert "내일 오전 9시까지 소식이 없으면" in pushes[-1]["body"]
+        assert [m["text"][:4] for m in mails()] == ["3일째 "] and "내일 오전 9시까지" in mails()[0]["text"]
         await tick(db, nine(3))
         assert len(mails(HER)) == 1
     with_db(body)

@@ -93,7 +93,8 @@ _COUNT_SQL = f"""
       FROM due
      WHERE sc.user_id = due.user_id AND sc.last_proof_at < due.midnight
  RETURNING sc.user_id, sc.missed_days, due.outage, sc.contact_after_days, sc.profile_enc, sc.locale, sc.last_proof_at,
-           due.today, due.next_9am, due.has_contact AND NOT due.contacted AS will_contact
+           due.today, due.next_9am, due.has_contact AND NOT due.contacted AS will_contact,
+           COALESCE(sc.contact_due_at = due.next_9am, FALSE) AS contact_tomorrow
 """
 
 _PUSH_SQL = f"""
@@ -135,10 +136,13 @@ _CONTACTED_PUSH_SQL = f"""
 """
 
 
-def pick_message(missed: int, contact_after: int | None, *, contacted: bool, heartbeat_came: bool) -> tuple[str, str]:
+def pick_message(
+    missed: int, contact_after: int | None, *, contacted: bool, heartbeat_came: bool, contact_tomorrow: bool = False
+) -> tuple[str, str]:
     """몇째 날인지에 따른 (제목 키, 본문 키). 문구와 순서는 앱 저장소 `.ref/나를-위한-안부-화면과-문구.md` §1.
 
     contact_after가 None이면 연락할 곳이 없는 사람(solo, 모두 거절)이라 연락을 예고하지 않는다.
+    contact_tomorrow는 정한 날이 지난 뒤 예정이 다시 잡힌 경우다(전체 정지를 풀었거나 메일이 모두 실패). 그때도 예고한다.
     """
     if contacted:
         return "push_self_care_after_title", "push_self_care_after_body"
@@ -147,7 +151,7 @@ def pick_message(missed: int, contact_after: int | None, *, contacted: bool, hea
         return "push_self_care_first_title", f"push_self_care_first_body_{kind}"
     middle = missed - 2  # 중간 ①②를 번갈아 — 그 사이에 낀 예고 하루는 빼고 센다
     if contact_after:
-        if missed == contact_after:
+        if missed == contact_after or contact_tomorrow:
             return "push_self_care_last_title", "push_self_care_last_body"
         if contact_after >= 5 and missed == contact_after - 2:
             return "push_self_care_notice_title", "push_self_care_notice_body"
@@ -208,7 +212,7 @@ async def run(now: datetime) -> None:
                 rows = await db.fetch(_COUNT_SQL, now, COUNT_BATCH)
                 for r in rows:
                     if (not stopped and r["will_contact"] and not r["outage"]
-                            and outbox.wants_self_mail(r["missed_days"], r["contact_after_days"])):
+                            and (r["contact_tomorrow"] or outbox.wants_self_mail(r["missed_days"], r["contact_after_days"]))):
                         await _guarded(db, "본인 메일 만들기", r["user_id"], outbox.queue_self_mail(db, r, now))
             skipped += sum(r["outage"] for r in rows)
             counted += len(rows)
@@ -300,6 +304,7 @@ async def _push_one(row: asyncpg.Record, now: datetime) -> bool:
     title, body = build_message(
         locale, row["missed_days"], row["contact_after"], row["today"],
         contacted=row["contacted"], heartbeat_came=row["heartbeat_came"],
+        contact_tomorrow=bool(row["contact_due_at"] and row["contact_due_at"] > now),
     )
     # 다음 날 알림이 오기 전까지만 보관한다. 마지막 날 것은 연락하는 시각까지다.
     due = row["contact_due_at"]

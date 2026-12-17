@@ -74,7 +74,10 @@ def _cycle(row: asyncpg.Record) -> str:
 # ─────────────────────────── 본인 메일 ───────────────────────────
 
 def wants_self_mail(missed: int, contact_after: int | None) -> bool:
-    """7일 이상으로 정했으면 연락 7일 전부터 매일, 그보다 짧으면 마지막 날 한 번."""
+    """7일 이상으로 정했으면 연락 7일 전부터 매일, 그보다 짧으면 마지막 날 한 번.
+
+    정한 날이 지난 뒤 예정이 다시 잡히면 호출부가 이 판정과 무관하게 한 번 더 보낸다(내일 연락한다는 예고).
+    """
     if not contact_after or missed > contact_after:
         return False
     return missed > contact_after - 7 if contact_after >= 7 else missed == contact_after
@@ -86,7 +89,7 @@ async def queue_self_mail(db: asyncpg.Connection, row: asyncpg.Record, now: date
     profile = decrypt_json(row["profile_enc"])
     mail = ask_mail(
         row["locale"], profile["nickname"], missed, row["today"] + timedelta(days=after - missed + 1),
-        last=missed == after,
+        last=missed >= after,
         url=await make_link(db, row["user_id"], "alive", locale=row["locale"], now=now),
     )
     await _enqueue(

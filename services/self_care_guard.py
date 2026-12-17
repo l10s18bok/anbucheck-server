@@ -129,7 +129,7 @@ async def set_stop(db: asyncpg.Connection, on: bool, now: datetime) -> None:
             await db.execute(
                 "UPDATE self_care_control SET stopped_at = $1, notified_at = NULL WHERE id = 1 AND stopped_at IS NULL", now)
             return
-        # 멈춘 사이에 마지막 날이 된 사람은 "내일 연락드립니다"를 받지 못했다 — 오늘 저녁에 한 번 묻고 다음 날 연락한다.
+        # 멈춘 사이에 마지막 날이 된 사람은 "내일 연락드립니다"를 받지 못했다 — 예정을 비워 다음 저녁에 예고부터 하고 그다음 날 연락한다.
         await db.execute(
             """UPDATE self_care SET contact_due_at = NULL
                 WHERE contact_due_at IS NOT NULL AND counted_at >= (SELECT stopped_at FROM self_care_control WHERE id = 1)""")
