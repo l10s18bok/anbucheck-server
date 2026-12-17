@@ -4,7 +4,8 @@
 앱은 200을 받으면 "보냈습니다"를 띄운다. 그래서 **한 통이라도 업체가 실제로 받은 뒤에만** 200으로 답하고,
 나머지 분께는 대기열(self_care_outbox)이 이어서 보낸다. 한 통도 못 보냈으면 모두 취소하고 실패로 답한다 — 나중에 저절로
 나가면 사용자가 다시 눌러 두 번 가게 된다.
-도움 요청만 다르다. 두 번 가는 것보다 가지 않는 것이 나쁘므로 첫 통이 실패해도 1시간 동안 다시 보낸다.
+도움 요청만 다르다. 두 번 가는 것보다 가지 않는 것이 나쁘므로 첫 통이 실패해도 다시 보내되, 누른 지 1시간이 지나면
+보내지 않는다.
 
 본인이 직접 누른 것이라 연락 멈춤·전체 정지(self_care_guard)에 걸리지 않고, 잠시 멈춘 사람도 보낼 수 있다. 본인 확인
 시각과 연락 기록은 바꾸지 않는다.
@@ -88,8 +89,8 @@ async def send_sos(
 async def _retry_soon(db: asyncpg.Connection, waiting: Waiting, now: datetime) -> None:
     try:
         await db.execute(
-            """UPDATE self_care_messages SET next_try_at = $2, expires_at = $3
-                WHERE id = ANY($1::int[]) AND status = 'sending'""", [m["id"] for m, _, _ in waiting], now, now + _SOS_RETRY)
+            """UPDATE self_care_messages SET next_try_at = $2
+                WHERE id = ANY($1::int[]) AND status = 'sending'""", [m["id"] for m, _, _ in waiting], now)
     except Exception as e:  # noqa: BLE001 — 미뤄 둔 시각이 지나면 어차피 다시 보낸다
         logger.error("[셀프케어] 도움 요청 다시 보내기 예약 실패: %r", e)
 
@@ -139,11 +140,11 @@ async def _lock(db: asyncpg.Connection, user_id: int) -> asyncpg.Record:
 
 async def _enqueue(
     db: asyncpg.Connection, user_id: int, kind: str, to: str, mail: Mail, key: str, now: datetime,
-    hold: timedelta = _HOLD
+    hold: timedelta = _HOLD, give_up_after: timedelta = outbox.GIVE_UP_AFTER
 ):
     row_id = await outbox.enqueue(
         db, user_id, kind, to, mail, dedupe_key=key, now=now,
-        first_try_at=now + hold, expires_at=now + outbox.GIVE_UP_AFTER)
+        first_try_at=now + hold, expires_at=now + give_up_after)
     return {"id": row_id, "user_id": user_id, "kind": kind, "dedupe_key": key}, to, mail
 
 
@@ -185,7 +186,7 @@ async def _queue_sos(
                 row["locale"], profile["nickname"], now.astimezone(tz), note, profile["message"], location=where,
                 refuse_url=await _refuse_url(db, user_id, row["locale"], to_hash, now))
             key = f"sos:{user_id}:{int(now.timestamp() * 1000)}:{to_hash}"
-            waiting.append(await _enqueue(db, user_id, "sos", to, mail, key, now, _SOS_HOLD))
+            waiting.append(await _enqueue(db, user_id, "sos", to, mail, key, now, _SOS_HOLD, _SOS_RETRY))
         return waiting
 
 

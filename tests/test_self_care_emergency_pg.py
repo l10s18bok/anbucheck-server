@@ -175,6 +175,16 @@ def test_first_address_refused_by_the_provider(monkeypatch):
     with_db(body)
 
 
+def test_the_rest_also_stop_after_an_hour():
+    async def body(db):
+        uid, token = await start(db)
+        await add_contact(db, uid)
+        assert (await call("POST", SOS, token, ONLY_CONTACT))[1]["sent_contact"] is True
+        await outbox.send_waiting(soon(61))
+        assert len(mails()) == 1 and await sos_rows(db) == ["sent", "failed"]
+    with_db(body)
+
+
 def test_contact_part_is_false_when_it_cannot_be_used(monkeypatch, pushed):
     async def body(db):
         async def sent(token):
