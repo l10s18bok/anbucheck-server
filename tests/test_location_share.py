@@ -54,7 +54,7 @@ def test_no_linked_guardian_saves_and_pushes_nothing(monkeypatch):
     saved, pushed = _patch(monkeypatch, guardians=[])
     db = _FakeDb(linked=0)
     out = asyncio.run(svc.process_location_share(db, 1, "dev", LOC))
-    assert out == {"status": "ok", "guardians": 0}
+    assert out == {"status": "ok", "guardians": 0, "saved": False}
     assert saved == [] and pushed == []
 
 
@@ -70,7 +70,7 @@ def test_saves_location_event_and_pushes_without_touching_devices(monkeypatch):
     db = _FakeDb(linked=2)
     out = asyncio.run(svc.process_location_share(db, 1, "dev", LOC))
 
-    assert out == {"status": "ok", "guardians": 2}, "연결 보호자 수(구독 무관)를 돌려준다"
+    assert out == {"status": "ok", "guardians": 2, "saved": False}, "연결 보호자 수(구독 무관)를 돌려준다"
     assert saved[0]["message_key"] == "location_share"
     assert saved[0]["level"] == "info", "긴급 아님 — 보호자 '정보' 스위치·DND를 따른다"
     assert saved[0]["location_lat"] == 37.5 and saved[0]["location_lng"] == 127.0

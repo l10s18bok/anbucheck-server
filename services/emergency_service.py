@@ -13,6 +13,8 @@ from services.heartbeat_service import (
     _get_active_guardians,
     _get_invite_code,
 )
+from services.self_care_location import save_last_location
+from services.self_care_message import send_sos
 
 logger = logging.getLogger(__name__)
 
@@ -23,19 +25,38 @@ async def process_emergency(
     device_id: str,
     location: LocationPayload | None = None,
     message: str | None = None,
+    to_guardians: bool = True,
+    to_contact: bool = False,
 ) -> dict:
-    """대상자가 긴급 도움 요청 버튼을 눌렀을 때 처리.
+    """대상자가 긴급 도움 요청 버튼을 눌렀을 때.
+
+    ⚠️ 보호자가 먼저다. 연락받을 분(나를 위한 안부)께 가는 메일은 업체를 기다리므로 그 뒤에 보내고, 거기서 무엇이
+    실패해도 이 요청은 성공으로 답한다 — 실패로 답하면 이미 보호자에게 간 요청을 "전송 실패"로 안내하게 된다.
+    """
+    now_dt = datetime.now(timezone.utc)
+    # 사용자 메시지 정규화 — 공백만 있으면 없는 것으로 간주
+    note = (message or "").strip() or None
+
+    sent_guardians = await _notify_guardians(db, user_id, device_id, location, note, now_dt) if to_guardians else 0
+    if location:
+        await save_last_location(db, user_id, location, now_dt)
+    sent_contact = await send_sos(db, user_id, location=location, note=note, now=now_dt) if to_contact else False
+
+    return {
+        "status": "ok", "message": "긴급 알림이 발송되었습니다",
+        "sent_guardians": sent_guardians, "sent_contact": sent_contact,
+    }
+
+
+async def _notify_guardians(
+    db: asyncpg.Connection, user_id: int, device_id: str, location: LocationPayload | None, note: str | None,
+    now_dt: datetime,
+) -> int:
+    """경고와 알림 기록을 남기고 보호자 전원에게 푸시한다 → 실제로 나간 수.
     location이 있으면 notification_events에 좌표를 저장하고 FCM data에도 포함.
-    message(대상자가 함께 남긴 말)가 있으면 message_params.note로 저장하고,
+    note(대상자가 함께 남긴 말)가 있으면 message_params.note로 저장하고,
     보호자 푸시 본문을 대상자 원문으로 치환한다(방식 A — 번역 없이 육성 그대로 전달).
     긴급 위치와 동일하게 긴급 이벤트에 종속된 휘발성 데이터로, 자정 정리 시 함께 삭제된다."""
-    now_dt = datetime.now(timezone.utc)
-
-    # 사용자 메시지 정규화 — 공백만 있으면 없는 것으로 간주
-    note = message.strip() if message else None
-    if not note:
-        note = None
-
     # 1. 대상자 정보 조회
     invite_code = await _get_invite_code(db, user_id)
 
@@ -77,6 +98,7 @@ async def process_emergency(
 
     # 5. 활성 보호자에게 긴급 Push 발송 (DND 무시 — urgent 등급)
     guardians = await _get_active_guardians(db, user_id)
+    sent = 0
     if guardians:
         coros = []
         for g in guardians:
@@ -97,11 +119,11 @@ async def process_emergency(
                 )
             )
         if coros:
-            await asyncio.gather(*coros, return_exceptions=True)
+            sent = sum(r is True for r in await asyncio.gather(*coros, return_exceptions=True))
 
     logger.info(
         f"[긴급 도움 요청] user_id={user_id}, alert_id={alert_id}, "
-        f"보호자 {len(guardians)}명 발송, location={'O' if location else 'X'}"
+        f"보호자 {len(guardians)}명 중 {sent}명 발송, location={'O' if location else 'X'}"
     )
 
-    return {"status": "ok", "message": "긴급 알림이 발송되었습니다"}
+    return sent

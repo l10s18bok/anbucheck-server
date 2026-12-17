@@ -8,6 +8,7 @@
 
 · 저장된 메시지(message): 본인이 누른 것. 첫 통은 요청 안에서 보내고(self_care_message) 나머지만 여기서 보낸다.
   시험 메일(test)은 한 통뿐이라 요청 안에서 끝난다.
+· 도움 요청(sos): 저장된 메시지와 같지만 먼저 보내고, 첫 통이 실패해도 한동안 여기서 다시 보낸다.
 
 끊긴 소식을 알리는 메일은 곳마다 한 통뿐이다. 본인이 확인돼도 다시 보내지 않는다(2026-12-17 결정).
 
@@ -45,7 +46,7 @@ _MAX_SECONDS = 40
 _GAP_SECONDS = 0.5
 
 
-def _zone(name: str | None) -> ZoneInfo:
+def zone(name: str | None) -> ZoneInfo:
     try:
         return ZoneInfo(name or "Asia/Seoul")
     except Exception:  # noqa: BLE001 — 모르는 시간대
@@ -122,8 +123,12 @@ def saved_location(row: asyncpg.Record) -> tuple[str, datetime] | None:
     if not row["last_location_enc"]:
         return None
     loc = decrypt_json(row["last_location_enc"])
-    at = datetime.fromisoformat(loc["captured_at"].replace("Z", "+00:00")).astimezone(_zone(row["tz"]))
-    return f"https://www.google.com/maps/search/?api=1&query={loc['lat']},{loc['lng']}", at
+    at = datetime.fromisoformat(loc["captured_at"].replace("Z", "+00:00")).astimezone(zone(row["tz"]))
+    return map_url(loc["lat"], loc["lng"]), at
+
+
+def map_url(lat: float, lng: float) -> str:
+    return f"https://www.google.com/maps/search/?api=1&query={lat},{lng}"
 
 
 async def queue_contact_mail(db: asyncpg.Connection, row: asyncpg.Record, now: datetime) -> int:
@@ -167,11 +172,11 @@ _CLAIM_SQL = f"""
                          + make_interval(mins => (ARRAY{list(_RETRY_MIN)})[LEAST(m.attempts + 1, {len(_RETRY_MIN)})])
      WHERE m.id = (SELECT id FROM self_care_messages
                     WHERE status = 'sending' AND payload_enc IS NOT NULL AND next_try_at <= $1
-                    ORDER BY kind IN ('contact', 'message') DESC, id
+                    ORDER BY kind = 'sos' DESC, kind IN ('contact', 'message') DESC, id
                     LIMIT 1 FOR UPDATE SKIP LOCKED)
  RETURNING m.id, m.user_id, m.kind, m.dedupe_key, m.payload_enc, m.attempts, m.expires_at <= $1 AS expired,
-           -- 본인이 누른 메시지는 그 뒤에 본인이 확인됐거나 발송이 멈췄다고 취소하지 않는다.
-           CASE WHEN m.kind = 'message' THEN EXISTS (SELECT 1 FROM self_care sc WHERE sc.user_id = m.user_id)
+           -- 본인이 누른 메시지와 도움 요청은 그 뒤에 본인이 확인됐거나 발송이 멈췄다고 취소하지 않는다.
+           CASE WHEN m.kind IN ('message', 'sos') THEN EXISTS (SELECT 1 FROM self_care sc WHERE sc.user_id = m.user_id)
            ELSE EXISTS (
                SELECT 1 FROM self_care sc
                 WHERE sc.user_id = m.user_id AND sc.status = 'active' AND sc.last_proof_at < m.created_at

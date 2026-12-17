@@ -47,6 +47,7 @@ from services.alert_service import get_guardian_settings, should_send, should_pu
 from services.heartbeat_service import _save_notification_event, _get_active_guardians, _get_invite_code, _push_to_guardians
 from services import db_outage, self_care_daily
 from services.self_care_crypto import is_enabled as self_care_enabled
+from services.self_care_location import forget_old_locations
 from services.schedule_claim import (
     OFFSET_ANDROID_V2_TRIGGER,
     OFFSET_EARLY_NET,
@@ -549,6 +550,7 @@ async def job_cleanup_old_logs() -> None:
                    OR created_at < NOW() - INTERVAL '120 days'"""
         )
         await db.execute("DELETE FROM self_care_links WHERE expires_at < NOW()")
+        await forget_old_locations(db, datetime.now(timezone.utc))
         # Android FCM v2 ③ 자동 제외 7일 만료 — 실패해도 로그 정리는 이미 끝났다.
         try:
             from services.android_v2 import expire_exclusions

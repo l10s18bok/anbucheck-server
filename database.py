@@ -686,6 +686,7 @@ CREATE TABLE IF NOT EXISTS self_care (
     locale             TEXT NOT NULL,
     email_verified_at  TIMESTAMPTZ,
     last_location_enc  TEXT,
+    last_location_at   TIMESTAMPTZ, -- 그 위치를 얻은 시각(30일 정리용 — 암호문을 풀지 않고 찾으려고)
     include_location   BOOLEAN NOT NULL DEFAULT TRUE,
     contact_after_days SMALLINT CHECK (contact_after_days BETWEEN 2 AND 90),
     last_proof_at      TIMESTAMPTZ NOT NULL,

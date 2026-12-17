@@ -497,7 +497,7 @@ def test_nothing_personal_is_readable_in_the_database():
 
 def test_every_language_has_every_text():
     keys = [k for k in MESSAGES["ko_KR"] if k.startswith(("mail_self_care", "page_self_care"))]
-    assert len(keys) >= 23
+    assert len(keys) >= 26
     for locale, texts in MESSAGES.items():
         for k in keys:
             assert k in texts, (locale, k)

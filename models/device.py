@@ -76,6 +76,8 @@ class DeviceInfoOut(BaseModel):
     subscription_active: bool = False
     subscription_plan: str | None = None
     guardian_count: int = 0
+    # 무료 체험·구독이 끝나지 않은 보호자 수 — 앱이 긴급·보고 버튼을 켤지 정한다.
+    reachable_guardian_count: int = 0
     is_also_subject: bool = False
     invite_code: str | None = None
     # Android FCM v2 실기기 시험 모드(시험 전용) — 앱이 알람 끔·one-off +5분을 적용한다.

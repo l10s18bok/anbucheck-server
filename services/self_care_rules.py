@@ -63,6 +63,11 @@ def clean_message(raw: str | None) -> str:
     return text
 
 
+def mail_note(note: str | None) -> str | None:
+    """긴급 요청에 남긴 말 중 메일에 넣을 것. 인터넷 주소가 있으면 뺀다 — 급한 요청이라 거절하지 않고 나머지만 보낸다."""
+    return None if not note or _LINK.search(note) else note
+
+
 def clean_days(raw: int | None) -> int:
     if raw is None or not MIN_DAYS <= raw <= MAX_DAYS:
         raise bad_request("연락할 날짜가 올바르지 않습니다")

@@ -65,6 +65,14 @@ async def get_my_device(
         user["user_id"],
     ) or 0
 
+    reachable_guardian_count = await db.fetchval(
+        """SELECT COUNT(*) FROM guardians g
+            WHERE g.subject_user_id = $1
+              AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.user_id = g.guardian_user_id
+                             AND s.plan != 'expired' AND s.expires_at > NOW())""",
+        user["user_id"],
+    ) or 0
+
     # 보호자+대상자(G+S) 여부
     user_row = await db.fetchrow(
         "SELECT invite_code, share_steps FROM users WHERE id = $1", user["user_id"]
@@ -84,6 +92,7 @@ async def get_my_device(
         subscription_active=sub_active or False,
         subscription_plan=sub_plan,
         guardian_count=guardian_count,
+        reachable_guardian_count=reachable_guardian_count,
         is_also_subject=is_also_subject,
         invite_code=invite_code,
         android_v2_test=bool(row["android_v2_test"]),

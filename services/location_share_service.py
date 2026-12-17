@@ -8,6 +8,7 @@
 삭제된다**(scheduler의 notification_events 정리) — 보관 정책이 긴급 위치와 같다.
 """
 import logging
+from datetime import datetime, timezone
 
 import asyncpg
 
@@ -20,6 +21,7 @@ from services.heartbeat_service import (
     _push_to_guardians,
     _save_notification_event,
 )
+from services.self_care_location import save_last_location
 
 logger = logging.getLogger(__name__)
 
@@ -34,14 +36,16 @@ async def process_location_share(
     location: LocationPayload,
 ) -> dict:
     invite_code = await _get_invite_code(db, user_id)
+    # 나를 위한 안부를 쓰면 보호자가 없어도 마지막 위치 1건을 남긴다(30일, services/self_care_location.py).
+    saved = await save_last_location(db, user_id, location, datetime.now(timezone.utc))
 
     linked = await db.fetchval(
         "SELECT count(*) FROM guardians WHERE subject_user_id = $1", user_id,
     )
     if not linked:
-        # 보낼 사람이 없으면 저장도 하지 않는다 — 아무도 읽지 않을 위치를 남길 이유가 없다.
-        logger.info(f"[위치 공유] user_id={user_id} 연결된 보호자 없음 — 저장·발송 생략")
-        return {"status": "ok", "guardians": 0}
+        # 보낼 사람이 없으면 알림 기록도 남기지 않는다 — 아무도 읽지 않을 위치를 남길 이유가 없다.
+        logger.info(f"[위치 공유] user_id={user_id} 연결된 보호자 없음 — 발송 생략, 마지막 위치 저장={saved}")
+        return {"status": "ok", "guardians": 0, "saved": saved}
 
     await _save_notification_event(
         db, user_id, invite_code,
@@ -69,4 +73,4 @@ async def process_location_share(
         f"[위치 공유] user_id={user_id} device_id={device_id} "
         f"연결 보호자 {linked}명 / 발송 대상 {len(guardians)}명"
     )
-    return {"status": "ok", "guardians": int(linked)}
+    return {"status": "ok", "guardians": int(linked), "saved": saved}

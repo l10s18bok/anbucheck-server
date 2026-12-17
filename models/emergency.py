@@ -24,8 +24,13 @@ class EmergencyIn(BaseModel):
     device_id: str = Field(..., min_length=1, max_length=256)
     location: LocationPayload | None = None
     message: str | None = Field(default=None, max_length=100)
+    # 나를 위한 안부도 쓰는 사람만 앱이 싣는다. 없으면 지금까지처럼 보호자 전원에게만.
+    to_guardians: bool = True
+    to_contact: bool = False
 
 
 class EmergencyOut(BaseModel):
     status: str
     message: str
+    sent_guardians: int = 0     # 긴급 푸시가 실제로 나간 보호자 수
+    sent_contact: bool = False  # 연락받을 분께 메일이 한 통이라도 나갔는가
