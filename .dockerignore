@@ -1,0 +1,20 @@
+# 서버 이미지에 들어가면 안 되는 것 — 실제 열쇠와 로컬 데이터
+.env
+*.env
+*.db
+*.db-shm
+*.db-wal
+*.json
+
+# 실행에 필요 없는 것
+.git
+.claude
+.ref
+.DS_Store
+.pytest_cache
+**/__pycache__
+venv
+.venv
+tests
+tools
+CLAUDE.md
