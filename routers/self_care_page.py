@@ -98,6 +98,6 @@ async def press(request: Request, link: asyncpg.Record | None = Depends(_link), 
         return _page(locale, await _with_name(db, link, "page_self_care_refuse_done", ["✓"]))
     contacted = await self_care_alive.confirm_from_mail(db, link["user_id"], now)
     if contacted is None:
-        return _expired(request)
+        return _page(locale, [get_message(locale, "page_self_care_expired")], status=410)
     lines = ["page_self_care_done"] if contacted else ["page_self_care_done", "page_self_care_no_contact"]
     return _page(locale, [get_message(locale, k) for k in lines])

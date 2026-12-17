@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from database import init_pool, close_pool
 from services.scheduler import setup_scheduler
 from routers import user, heartbeat, subject, alert, device, app_version, subscription, admin_diag
-from routers import admin_android_v2
+from routers import admin_android_v2, admin_self_care
 from routers import guardian_notification_settings, notifications
 from routers import emergency, iap_notification, location_share, self_care, self_care_page
 
@@ -86,6 +86,7 @@ app.include_router(device.router)
 app.include_router(app_version.router)
 app.include_router(admin_diag.router)
 app.include_router(admin_android_v2.router)
+app.include_router(admin_self_care.router)
 app.include_router(subscription.router)
 app.include_router(guardian_notification_settings.router)
 app.include_router(notifications.router)

@@ -8,7 +8,8 @@
 
 연락한 분께 가는 메일은 이 한 통뿐이다. 본인이 확인돼도 다시 보내지 않는다(2026-12-17 결정).
 
-⚠️ 보내기 직전에 한 번 더 확인한다(_CLAIM_SQL). 대기하는 사이에 본인이 확인됐으면 취소한다.
+⚠️ 보내기 직전에 한 번 더 확인한다(_CLAIM_SQL). 대기하는 사이에 본인이 확인됐거나 발송이 멈췄으면(self_care_guard) 취소한다.
+   취소된 연락은 다음 날짜 세기가 다시 예정을 잡는다.
 ⚠️ 주소·닉네임·글은 로그와 오류 알림에 남기지 않는다.
 """
 from __future__ import annotations
@@ -152,7 +153,9 @@ _CLAIM_SQL = f"""
                 WHERE sc.user_id = m.user_id AND sc.status = 'active' AND sc.last_proof_at < m.created_at
                   AND (m.kind <> 'contact' OR sc.contact_queued_at IS NOT NULL)
                   AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.user_id = sc.user_id
-                                 AND s.plan <> 'expired' AND s.expires_at > $1)) AS still_needed
+                                 AND s.plan <> 'expired' AND s.expires_at > $1))
+           AND EXISTS (SELECT 1 FROM self_care_control c
+                        WHERE c.stopped_at IS NULL AND (m.kind <> 'contact' OR c.held_at IS NULL)) AS still_needed
 """
 
 

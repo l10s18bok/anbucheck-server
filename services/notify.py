@@ -187,6 +187,22 @@ async def notify_error(
     await asyncio.to_thread(_post, payload)
 
 
+_background: set[asyncio.Task] = set()  # create_task의 결과는 약한 참조만 남는다
+
+
+def notify_error_soon(context: str, exc: BaseException) -> None:
+    """기다리지 않고 알린다 — 트랜잭션을 쥔 채 Discord를 기다리면 안 되는 곳(안부 수신)에서 쓴다."""
+    task = asyncio.get_running_loop().create_task(notify_error(context, exc))
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+
+
+async def notify_attention(text: str) -> None:
+    """오류는 아니지만 사람이 판단해야 하는 일(🟠). 되풀이를 막는 것은 호출부 몫이다."""
+    if _webhook_url():
+        await asyncio.to_thread(_post, {"content": f"🟠 **[안부 서버 확인 필요]** `{os.getenv('ENV', 'dev')}`\n{text}"})
+
+
 def notify_recovery_sync(context: str, detail: str) -> None:
     """복구 알림(🟢) — 장애 알림과 짝을 이루는 한 건. throttle 없이 보낸다(호출부가 상태 전환 1회만 부른다).
 

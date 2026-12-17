@@ -75,7 +75,7 @@ def env(monkeypatch):
     server.server_close()
 
 
-async def call(method, path, token, body=None):
+async def call(method, path, token, body=None, headers=None):
     """앱 요청 1건 → (상태 코드, JSON)."""
     from main import app
     raw = b"" if body is None else json.dumps(body).encode()
@@ -91,7 +91,8 @@ async def call(method, path, token, body=None):
     await app({
         "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
         "path": path, "raw_path": path.encode(), "query_string": query.encode(), "root_path": "",
-        "headers": [(b"authorization", f"Bearer {token}".encode()), (b"content-type", b"application/json")],
+        "headers": [(b"authorization", f"Bearer {token}".encode()), (b"content-type", b"application/json"),
+                    *((k.encode(), v.encode()) for k, v in (headers or {}).items())],
         "client": ("127.0.0.1", 1), "server": ("test", 80),
     }, receive, send)
     data = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")

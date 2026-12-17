@@ -1,6 +1,6 @@
 """셀프케어 — 안부가 확인되지 않은 날을 세고, 본인에게 묻고, 정한 날이 지나면 연락한다(매분, scheduler.job_self_care).
 
-메일을 만들고 보내는 일은 self_care_outbox가 한다.
+메일을 만들고 보내는 일은 self_care_outbox가, 한꺼번에 많이 나가는 것을 막는 일은 self_care_guard가 한다.
 
 예약시각 2시간 뒤에 "오늘 이 사람이 확인됐는가"(`last_proof_at`이 기기 현지 오늘인가) 하나만 본다.
 
@@ -23,7 +23,7 @@ from database import get_sched_pool
 from i18n.dates import month_day
 from i18n.messages import MESSAGES, get_message, resolve_locale
 from services.push_service import push_self_care_check
-from services import self_care_outbox as outbox
+from services import self_care_guard as guard, self_care_outbox as outbox
 from services.notify import notify_error
 from services.schedule_claim import fire_time_sql, local_midnight_sql
 from services.self_care_crypto import is_enabled
@@ -170,14 +170,16 @@ def build_message(locale: str | None, missed: int, contact_after: int | None, to
 async def will_ask(db: asyncpg.Connection, user_id: int, *, now: datetime, local_midnight: datetime) -> bool:
     """오늘 이 사람에게 셀프케어 알림이 가는가 — 가면 기존 +2시간 미전송 알림을 보내지 않는다(같은 뜻의 알림이 두 번 울린다).
 
-    멈췄거나 구독이 끝났거나 오늘 이미 확인된 사람은 셀프케어 알림이 가지 않으므로 기존 알림을 그대로 받는다.
+    멈췄거나 구독이 끝났거나 오늘 이미 확인된 사람, 관리자가 발송을 모두 멈춘 동안에는 셀프케어 알림이 가지 않으므로
+    기존 알림을 그대로 받는다.
     시간대를 다시 풀지 않고 호출부가 이미 구한 자정을 받는다 — 미수신자마다 부르는 곳이다.
     """
     if not is_enabled():
         return False
     return bool(await db.fetchval(
         f"""SELECT EXISTS (SELECT 1 FROM self_care sc WHERE sc.user_id = $2 AND sc.status = 'active'
-                              AND sc.last_proof_at < $3 AND {_ACTIVE_SUBSCRIPTION})""",
+                              AND sc.last_proof_at < $3 AND {_ACTIVE_SUBSCRIPTION})
+                  AND NOT EXISTS (SELECT 1 FROM self_care_control WHERE stopped_at IS NOT NULL)""",
         now, user_id, local_midnight))
 
 
@@ -199,12 +201,14 @@ async def run(now: datetime) -> None:
     pool = get_sched_pool()
     async with pool.acquire() as db:
         await _note_tick(db, now)
+        stopped = await guard.is_stopped(db)
         counted = skipped = 0
         while True:
             async with db.transaction():  # 센 것과 그날의 본인 메일은 함께 남거나 함께 사라진다
                 rows = await db.fetch(_COUNT_SQL, now, COUNT_BATCH)
                 for r in rows:
-                    if r["will_contact"] and not r["outage"] and outbox.wants_self_mail(r["missed_days"], r["contact_after_days"]):
+                    if (not stopped and r["will_contact"] and not r["outage"]
+                            and outbox.wants_self_mail(r["missed_days"], r["contact_after_days"])):
                         await _guarded(db, "본인 메일 만들기", r["user_id"], outbox.queue_self_mail(db, r, now))
             skipped += sum(r["outage"] for r in rows)
             counted += len(rows)
@@ -212,11 +216,16 @@ async def run(now: datetime) -> None:
                 break
     if counted:
         logger.info("[셀프케어] 확인 안 됨 %d명(서버 장애로 세지 않음 %d명)", counted - skipped, skipped)
-    await _push_all(now)
+    if not stopped:
+        await _push_all(now)
     async with pool.acquire() as db:
-        await _queue_contacts(db, now)
+        await db.execute("UPDATE self_care SET contact_due_at = NULL WHERE contact_due_at < $1", now - CONTACT_STALE)
+    if await guard.check(now):
+        async with pool.acquire() as db:
+            await _queue_contacts(db, now)
     await outbox.send_waiting(now)
-    await _push_contacted(now)
+    if not stopped:
+        await _push_contacted(now)
 
 
 async def _guarded(db: asyncpg.Connection, what: str, user_id: int, work) -> int | None:
@@ -231,7 +240,6 @@ async def _guarded(db: asyncpg.Connection, what: str, user_id: int, work) -> int
 
 
 async def _queue_contacts(db: asyncpg.Connection, now: datetime) -> None:
-    await db.execute("UPDATE self_care SET contact_due_at = NULL WHERE contact_due_at < $1", now - CONTACT_STALE)
     last_id = 0
     while True:
         async with db.transaction():

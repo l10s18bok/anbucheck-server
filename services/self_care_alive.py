@@ -12,6 +12,7 @@ import asyncpg
 from fastapi import HTTPException, status
 
 from i18n.messages import get_message
+from services.notify import notify_error_soon
 from services.self_care_crypto import is_enabled
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,7 @@ async def confirm_from_heartbeat(
             )
     except Exception as e:  # noqa: BLE001
         logger.error("[셀프케어] 안부로 확인 실패 user_id=%s: %r", user_id, e)
+        notify_error_soon("셀프케어 안부로 확인", e)  # 계속되면 멀쩡한 사람의 날짜가 세어진다
 
 
 async def confirm_from_app(db: asyncpg.Connection, user_id: int, locale: str | None, now: datetime) -> dict:

@@ -778,6 +778,18 @@ CREATE TABLE IF NOT EXISTS self_care_outages (
     ended_at   TIMESTAMPTZ NOT NULL
 )
 """)
+    # 발송 차단 상태(services/self_care_guard.py). 항상 한 줄이 있다.
+    await conn.execute("""
+CREATE TABLE IF NOT EXISTS self_care_control (
+    id          SMALLINT PRIMARY KEY CHECK (id = 1),
+    held_at     TIMESTAMPTZ,  -- 연락 메일 멈춤
+    hold_reason TEXT,
+    quiet_until TIMESTAMPTZ,  -- 이때까지는 저절로 멈추지 않는다
+    stopped_at  TIMESTAMPTZ,  -- 푸시·메일 전체 정지
+    notified_at TIMESTAMPTZ   -- 마지막으로 Discord에 알린 시각
+)
+""")
+    await conn.execute("INSERT INTO self_care_control (id) VALUES (1) ON CONFLICT DO NOTHING")
     # 내 이메일 인증번호 — 한 사람에 마지막 1건. 주소와 번호는 해시로만 둔다.
     await conn.execute("""
 CREATE TABLE IF NOT EXISTS self_care_email_codes (
