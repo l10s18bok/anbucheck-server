@@ -15,6 +15,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 import config  # noqa: F401 — .env를 먼저 읽게 해서 아래 fixture가 마지막에 덮도록 한다
+from i18n.messages import MESSAGES
 from tests.test_schedule_claim_pg import add_device, pytestmark, run  # noqa: F401
 
 ME, HER = "gildong@example.com", "younghee@example.com"
@@ -367,9 +368,20 @@ def test_code_mail_contents():
             200, {"cooldown": 60, "expires": 600})
         mail = FakeResend.mails[-1]
         assert mail["to"] == [ME] and re.fullmatch(r"\[안부\] 인증번호 \d{6}", mail["subject"])
+        assert mail["text"].startswith("'나를 위한 안부'") and f"\n\n{last_code()}\n\n" in mail["text"]
         assert mail["auth"] == "Bearer test-key" and mail["key"].startswith("verify:")
         assert tuple(await db.fetchrow("SELECT status, provider_id FROM self_care_messages")) == ("sent", "re_1")
     with_db(body)
+
+
+def test_code_mail_is_translated_in_every_language():
+    """get_message는 빠진 언어를 영어로 채우므로 표를 직접 본다."""
+    assert len(MESSAGES) == 20
+    for locale, messages in MESSAGES.items():
+        body = messages["mail_self_care_code_body"]
+        assert body.count("{code}") == 1, locale
+        assert "://" not in body and "www" not in body, locale
+        assert locale == "en_US" or body != MESSAGES["en_US"]["mail_self_care_code_body"], locale
 
 
 def test_wrong_code_five_times_then_new_code_without_waiting():

@@ -98,8 +98,12 @@ async def _send_code(db: asyncpg.Connection, user_id: int, email: str, locale: s
         )
 
     try:
-        subject = get_message(locale or "en_US", "mail_self_care_code_subject", code=code)
-        provider_id = await send_mail(to=email, subject=subject, text=subject, idempotency_key=dedupe_key)
+        provider_id = await send_mail(
+            to=email,
+            subject=get_message(locale or "en_US", "mail_self_care_code_subject", code=code),
+            text=get_message(locale or "en_US", "mail_self_care_code_body", code=code),
+            idempotency_key=dedupe_key,
+        )
     except MailError as e:
         # 나가지 않은 번호가 60초 대기를 걸지 않게 지운다. 그 사이 새 번호를 받았으면 그것은 남긴다.
         await db.execute(

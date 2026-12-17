@@ -821,7 +821,7 @@ Response: 200 OK
 | --- | --- |
 | `GET·PUT·DELETE /api/v1/self-care` | 조회 / 등록·수정 / 그만두기(연락처·글 즉시 삭제, 거절 기록은 유지) |
 | `POST /self-care/pause`·`/resume` | 잠시 멈추기 / 다시 시작(오늘부터 새로 센다) |
-| `POST /self-care/verify-email` | 인증번호 메일 → `{cooldown, expires}`. 6자리·10분·60초 뒤 다시 받기, 24시간에 사용자별·주소별 10통 |
+| `POST /self-care/verify-email` | 인증번호 메일(앱 언어, 20개 언어. 링크 없음) → `{cooldown, expires}`. 6자리·10분·60초 뒤 다시 받기, 24시간에 사용자별·주소별 10통 |
 | `POST /self-care/verify-email/confirm` | → `{token}`(24시간 유효). 틀림 400 · 만료 410 · 5번 틀림 429 |
 
 - **대상:** 보호자 역할만(S 모드는 403). 저장은 대상자 기능(`invite_code`)이 켜져 있어야 한다.
