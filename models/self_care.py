@@ -52,5 +52,9 @@ class CheckEmailOut(BaseModel):
     deliverable: bool
 
 
+class SendMessageIn(BaseModel):
+    message: str | None = Field(default=None, max_length=5000)  # 없으면 저장된 글
+
+
 class ConfirmAliveIn(BaseModel):
     locale: str | None = Field(default=None, max_length=32)

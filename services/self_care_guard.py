@@ -2,8 +2,8 @@
 
 상태는 DB 한 줄(self_care_control)이고 두 가지가 따로 움직인다.
 · 연락 멈춤(held_at): 아래 기준을 넘으면 **저절로** 걸리고, 사람이 풀 때까지 그대로다. 연락 메일만 막는다.
-· 전체 정지(stopped_at): 사람이 건다. 매분 도는 푸시와 메일을 모두 막는다. 날짜 세기·본인 확인과, 본인이 눌러서 받는
-  인증번호 메일은 계속된다. `SELF_CARE_ENABLED`를 끄면 본인 확인까지 멈추므로 급할 때는 이것을 쓴다.
+· 전체 정지(stopped_at): 사람이 건다. 매분 도는 푸시와 메일을 모두 막는다. 날짜 세기·본인 확인과, 본인이 눌러서
+  나가는 메일(인증번호, 저장된 메시지)은 계속된다. `SELF_CARE_ENABLED`를 끄면 본인 확인까지 멈추므로 급할 때는 이것을 쓴다.
 
 거는 기준은 둘 중 하나다.
 · 어제까지 확인되던 사람이 한꺼번에 끊김 — 안부를 받지 못하는 장애는 첫날 여기서 걸린다.
@@ -15,10 +15,11 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import asyncpg
 
+import config
 from database import get_sched_pool
 from services.notify import notify_attention
 
@@ -134,3 +135,25 @@ async def set_stop(db: asyncpg.Connection, on: bool, now: datetime) -> None:
             """UPDATE self_care SET contact_due_at = NULL
                 WHERE contact_due_at IS NOT NULL AND counted_at >= (SELECT stopped_at FROM self_care_control WHERE id = 1)""")
         await db.execute("UPDATE self_care_control SET stopped_at = NULL WHERE id = 1")
+
+
+async def check_daily_mail(now: datetime) -> None:
+    """오늘 나간 메일이 무료 한도(하루 100통)에 가까워지면 하루 한 번 알린다. 메일은 막지 않는다."""
+    if not config.MAIL_DAILY_ALERT:
+        return
+    # 업체의 하루는 UTC 0시(한국 오전 9시)에 바뀐다. 전날 만들어 오늘 나간 것도 세려고 만든 날은 이틀치를 본다.
+    midnight = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    async with get_sched_pool().acquire() as db:
+        sent = await db.fetchval(
+            """SELECT count(*) FROM self_care_messages
+                WHERE created_at >= $1::timestamptz - INTERVAL '1 day' AND sent_at >= $1 AND status = 'sent'""", midnight)
+        if sent <= config.MAIL_DAILY_ALERT:
+            return
+        first = await db.fetchval(
+            """UPDATE self_care_control SET mail_alerted_on = $1
+                WHERE id = 1 AND mail_alerted_on IS DISTINCT FROM $1 RETURNING 1""", midnight.date())
+    if first:
+        await notify_attention(
+            f"**나를 위한 안부 — 오늘 나간 메일이 {config.MAIL_DAILY_ALERT}통을 넘음 ({sent}통)**\n"
+            "무료 한도는 하루 100통이고 한국 시각 오전 9시에 다시 시작합니다. 넘으면 인증번호와 연락 메일이 나가지 않습니다.\n"
+            "유료로 바꾼 뒤에는 `MAIL_DAILY_ALERT`를 올리거나 0으로 끄세요.")

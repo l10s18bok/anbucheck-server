@@ -751,6 +751,7 @@ CREATE TABLE IF NOT EXISTS self_care_messages (
 """)
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_self_care_messages_user ON self_care_messages (user_id, created_at)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_self_care_messages_to ON self_care_messages (to_hash, created_at)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_self_care_messages_created ON self_care_messages (created_at)")
     await conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_self_care_messages_waiting ON self_care_messages (next_try_at) WHERE payload_enc IS NOT NULL")
     # 메일 속 링크(/c/<토큰>). 토큰은 해시로만 둔다. users를 가리키는 이유는 그만둔 뒤에 누른 거절도 남겨야 해서다.
@@ -786,7 +787,8 @@ CREATE TABLE IF NOT EXISTS self_care_control (
     hold_reason TEXT,
     quiet_until TIMESTAMPTZ,  -- 이때까지는 저절로 멈추지 않는다
     stopped_at  TIMESTAMPTZ,  -- 푸시·메일 전체 정지
-    notified_at TIMESTAMPTZ   -- 마지막으로 Discord에 알린 시각
+    notified_at TIMESTAMPTZ,  -- 마지막으로 Discord에 알린 시각
+    mail_alerted_on DATE      -- 하루 메일 수가 많다고 알린 날(UTC)
 )
 """)
     await conn.execute("INSERT INTO self_care_control (id) VALUES (1) ON CONFLICT DO NOTHING")

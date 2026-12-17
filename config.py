@@ -54,6 +54,9 @@ REGISTER_RATE_LIMIT = int(os.getenv("REGISTER_RATE_LIMIT", "10"))  # POST /users
 STEPS_RATE_LIMIT = int(os.getenv("STEPS_RATE_LIMIT", "10"))        # POST /devices/me/steps — 본인(user_id) 기준
 CHECK_EMAIL_RATE_LIMIT = int(os.getenv("CHECK_EMAIL_RATE_LIMIT", "20"))  # POST /self-care/check-email — 본인(user_id) 기준
 
+# 하루(UTC 0시~)에 나간 메일이 이 수를 넘으면 Discord로 한 번 알린다. Resend 무료는 하루 100통. 0이면 끈다(유료로 바꾼 뒤).
+MAIL_DAILY_ALERT = int(os.getenv("MAIL_DAILY_ALERT", "70"))
+
 # ─────────────────────────────────────────
 # 인앱 결제 영수증 검증
 # ─────────────────────────────────────────

@@ -230,6 +230,7 @@ async def run(now: datetime) -> None:
     await outbox.send_waiting(now)
     if not stopped:
         await _push_contacted(now)
+    await guard.check_daily_mail(now)
 
 
 async def _guarded(db: asyncpg.Connection, what: str, user_id: int, work) -> int | None:

@@ -13,9 +13,12 @@ from database import get_db
 from middleware import rate_limit
 from middleware.auth import require_guardian
 from models.self_care import (
-    CheckEmailIn, CheckEmailOut, ConfirmAliveIn, ConfirmEmailIn, ConfirmEmailOut, SelfCareIn, VerifyEmailIn, VerifyEmailOut,
+    CheckEmailIn, CheckEmailOut, ConfirmAliveIn, ConfirmEmailIn, ConfirmEmailOut, SelfCareIn, SendMessageIn,
+    VerifyEmailIn, VerifyEmailOut,
 )
-from services import self_care_alive, self_care_crypto, self_care_domain, self_care_service, self_care_verify
+from services import (
+    self_care_alive, self_care_crypto, self_care_domain, self_care_message, self_care_service, self_care_verify,
+)
 from services.self_care_rules import clean_email
 
 
@@ -108,3 +111,14 @@ async def check_email(
     email = clean_email(body.email)
     await rate_limit.enforce(db, f"self_care_check_email:{user['user_id']}", CHECK_EMAIL_RATE_LIMIT)
     return {"deliverable": await self_care_domain.can_receive(email)}
+
+
+@router.post("/message")
+async def send_message(
+    body: SendMessageIn = SendMessageIn(),
+    user: dict = Depends(require_guardian),
+    db: asyncpg.Connection = Depends(get_db),
+):
+    """[저장된 메시지 보내기]. 한 통이라도 실제로 나갔을 때만 200이다."""
+    await self_care_message.send_message(db, user["user_id"], body.message, datetime.now(timezone.utc))
+    return {"sent": True}

@@ -18,7 +18,7 @@ import asyncpg
 from fastapi import HTTPException, status
 
 from i18n.messages import get_message
-from services.mail_service import MailError, send_mail
+from services.mail_service import MailError, request_slot, send_mail
 from services.notify import notify_error
 from services.self_care_crypto import keyed_hash, make_email_token
 from services.self_care_rules import bad_request, clean_email, contact_key
@@ -29,11 +29,6 @@ COOLDOWN_SECONDS = 60
 EXPIRES_SECONDS = 600
 MAX_ATTEMPTS = 5
 DAILY_LIMIT = 10  # 24시간 동안 — 한 사용자가 보내는 수, 한 주소가 받는 수 각각
-
-# 메일 업체를 기다리는 동안 요청이 DB 커넥션을 쥐고 있다. 업체가 느려져도 안부 수신이 쓸 커넥션(기본 10개)을
-# 다 차지하지 않게 동시에 보내는 수를 묶고, 넘치면 기다리지 않고 거절한다.
-_MAX_SENDING = 3
-_sending = 0
 
 
 def _too_many() -> HTTPException:
@@ -48,15 +43,12 @@ async def send_code(
     db: asyncpg.Connection, user_id: int, raw_email: str, locale: str | None, *, now: datetime | None = None
 ) -> dict:
     """번호를 만들어 메일로 보낸다. 새 번호를 보내면 앞 번호는 쓸 수 없다."""
-    global _sending
     email = clean_email(raw_email)
-    if _sending >= _MAX_SENDING:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="잠시 후 다시 시도해 주세요.")
-    _sending += 1
     try:
-        return await _send_code(db, user_id, email, locale, now or datetime.now(timezone.utc))
-    finally:
-        _sending -= 1
+        with request_slot():
+            return await _send_code(db, user_id, email, locale, now or datetime.now(timezone.utc))
+    except MailError:  # 자리가 없다 — 보내다 난 오류는 _send_code가 처리한다
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="잠시 후 다시 시도해 주세요.")
 
 
 async def _send_code(db: asyncpg.Connection, user_id: int, email: str, locale: str | None, now: datetime) -> dict:
@@ -116,8 +108,8 @@ async def _send_code(db: asyncpg.Connection, user_id: int, email: str, locale: s
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="메일을 보내지 못했습니다")
 
     await db.execute(
-        "UPDATE self_care_messages SET status = 'sent', provider_id = $2 WHERE dedupe_key = $1",
-        dedupe_key, provider_id,
+        "UPDATE self_care_messages SET status = 'sent', sent_at = $3, provider_id = $2 WHERE dedupe_key = $1",
+        dedupe_key, provider_id, now,
     )
     logger.info("[셀프케어] 인증번호 발송 user_id=%s", user_id)
     return {"cooldown": COOLDOWN_SECONDS, "expires": EXPIRES_SECONDS}

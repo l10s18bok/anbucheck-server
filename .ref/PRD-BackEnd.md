@@ -825,6 +825,7 @@ Response: 200 OK
 | `POST /self-care/verify-email` | 인증번호 메일(앱 언어, 20개 언어. 링크 없음) → `{cooldown, expires}`. 6자리·10분·60초 뒤 다시 받기, 24시간에 사용자별·주소별 10통 |
 | `POST /self-care/verify-email/confirm` | → `{token}`(24시간 유효). 틀림 400 · 만료 410 · 5번 틀림 429 |
 | `POST /self-care/check-email` | 연락받을 분 주소 `{email}` → `{deliverable}`. @ 뒤쪽의 DNS만 본다(MX, 없으면 A·AAAA). 없는 도메인·메일을 받지 않는다는 선언(`MX 0 .`)만 `false`, 3초 초과·DNS 장애는 `true`. 사용자별 1분 20번(`services/self_care_domain.py`) |
+| `POST /self-care/message` | [저장된 메시지 보내기] `{message?}` → `{sent: true}`. 글이 있으면 이번에만 그 글로 보내고 저장된 글은 바꾸지 않는다. **한 통이라도 업체가 받은 뒤에만 200**, 나머지 분께는 대기열이 이어 보낸다(§6.9). 한 통도 못 보내면 모두 취소하고 503(주소가 모두 거절되면 400). 24시간에 5번, 넘으면 409. 2분 안에 같은 글을 다시 보내면 또 보내지 않고 200. 받을 분이 없거나 모두 거절 400(`services/self_care_message.py`) |
 
 - **대상:** 보호자 역할만(S 모드는 403). 저장은 대상자 기능(`invite_code`)이 켜져 있어야 한다.
 - **상태 코드:** 404 기능 꺼짐 · 402 내 체험·구독 끝남 · 409 인원 한도 · 410 이메일 다시 인증(확인표 없음·만료·다른 주소 모두).
@@ -834,7 +835,7 @@ Response: 200 OK
 - **안부와 별개:** `devices`·`alerts`·`last_seen`을 바꾸지 않는다.
 - **날짜 세기와 매일 묻는 알림:** §6.8. `POST /heartbeat`의 `suspicious=false` 안부(회복·수동·지난 기록 포함)도 본인 확인이다(`services/self_care_alive.py`).
 - **본인·연락 메일과 확인 페이지:** §6.9.
-- **아직 없는 것:** `message`·`test-email`·`preview`, 기존 API(`/devices/me`·`/emergency`·`/location-share`)와의 연결, 하루 70통 알림, 문자·전화. **문자·전화를 뺀 나머지가 끝나기 전에 `SELF_CARE_ENABLED`를 켜지 말 것.**
+- **아직 없는 것:** `test-email`·`preview`, 기존 API(`/devices/me`·`/emergency`·`/location-share`)와의 연결, 문자·전화. **문자·전화를 뺀 나머지가 끝나기 전에 `SELF_CARE_ENABLED`를 켜지 말 것.**
 
 
 ### 4.8 구독 상태 확인 (보호자용) 
@@ -1836,7 +1837,7 @@ CREATE TABLE IF NOT EXISTS guardian_notification_settings (
 );
 ```
 
-**나를 위한 안부(셀프케어) 표 7개** — `self_care`, `self_care_contacts`, `self_care_refusals`, `self_care_messages`, `self_care_email_codes`, `self_care_clock`·`self_care_outages`(날짜 세기가 멈췄던 구간). 열 설명은 `database.py`의 `_create_self_care_tables`. `*_enc` 열은 암호문이다.
+**나를 위한 안부(셀프케어) 표 9개** — `self_care`, `self_care_contacts`, `self_care_refusals`, `self_care_messages`, `self_care_links`, `self_care_email_codes`, `self_care_clock`·`self_care_outages`(날짜 세기가 멈췄던 구간), `self_care_control`(발송 차단 상태). 열 설명은 `database.py`의 `_create_self_care_tables`. `*_enc` 열은 암호문이다.
 
 **알림 아키텍처 설계 원칙:**
 - 알림 이벤트는 **대상자 중심**으로 1건만 저장 (이전: 보호자마다 각각 저장)
@@ -2319,6 +2320,7 @@ print(f'통과 {ok}건'); [print(' ✗', b) for b in bad]
 |---|---|---|
 | `self` | 본인 | 하루를 센 순간. N≥7이면 N-6일째부터 매일, N<7이면 N일째만. N일이 지난 뒤 예정이 다시 잡히면(모두 실패, 전체 정지 해제) 그날도 한 번. 다음 날 09:00까지 못 보내면 버린다 |
 | `contact` | 거절하지 않은 연락받을 분 모두 | `contact_due_at`이 지난 뒤 한 번 |
+| `message` | 거절하지 않은 연락받을 분 모두 | 본인이 [저장된 메시지 보내기]를 누른 때. 첫 통은 요청 안에서, 나머지는 1분 안에. 본인이 확인되거나 연락 멈춤·전체 정지 중이어도 취소하지 않는다 |
 
 ⚠️ **연락한 뒤 본인이 확인돼도 연락받을 분께 다시 보내지 않는다**(그만두기·탈퇴 포함, 2026-12-17 결정). 본인에게 직접 소식을 전하라고 안내하지도 않는다.
 
@@ -2328,6 +2330,7 @@ print(f'통과 {ok}건'); [print(' ✗', b) for b in bad]
 - **연락 상태:** `contact_due_at`(예정) → `contact_queued_at`(대기열) → `contact_sent_at`(한 통이라도 나감) → `contact_pushed_at`("연락을 드렸어요" 알림). 한 통도 나가지 못했거나 예정 시각이 12시간 넘게 지났으면 예정을 비우고, 다음 날짜 세기가 그다음 날 09:00으로 다시 잡는다.
 - **그만두기·탈퇴:** 보내지 않은 메일의 내용을 지우고 취소한다.
 - **링크 `/c/<토큰>`:** 로그인 없음. `GET`은 화면만, `POST`가 처리한다. DB에는 해시만 두고 접속 로그에서는 토큰을 가린다. 본인 확인 30일, 거절 1년. 기한이 지났거나 없는 토큰은 410이고, 누구의 링크인지 모르므로 `Accept-Language`로 언어를 고른다. 거절 페이지의 이름은 저장된 닉네임이라, 본인이 그만둔 뒤에는 이름 줄 없이 버튼만 보인다.
+- **하루 메일 수 알림:** UTC 0시(한국 09:00, Resend의 하루)부터 나간 메일이 `MAIL_DAILY_ALERT`(기본 70)통을 넘으면 Discord로 하루 한 번 알린다(`self_care_guard.check_daily_mail`). 막지는 않는다. 유료로 바꾼 뒤에는 값을 올리거나 0으로 끈다.
 - **환경변수 `PUBLIC_BASE_URL`**(메일에 적을 이 서버의 주소)이 없으면 링크가 든 메일을 만들지 않고 실패한다(Discord). `MAIL_BACKEND`와 같은 방식이다.
 
 ### 6.10 나를 위한 안부 — 대량 발송 차단과 정지 스위치
@@ -2337,7 +2340,7 @@ print(f'통과 {ok}건'); [print(' ✗', b) for b in bad]
 |---|---|---|
 | 거는 사람 | 기준을 넘으면 저절로, 또는 관리자 | 관리자 |
 | 막는 것 | 연락 메일만 | 매분 작업이 보내는 푸시와 메일 전부 |
-| 계속되는 것 | 날짜 세기, 묻는 알림, 본인 메일, 본인 확인 | 날짜 세기, 본인 확인, 인증번호 메일. 기존 +2시간 미전송 알림은 셀프케어 알림 대신 다시 나간다 |
+| 계속되는 것 | 날짜 세기, 묻는 알림, 본인 메일, 본인 확인 | 날짜 세기, 본인 확인, 본인이 눌러서 나가는 메일(인증번호, 저장된 메시지). 기존 +2시간 미전송 알림은 셀프케어 알림 대신 다시 나간다 |
 | 푸는 사람 | 관리자만 | 관리자만 |
 
 - **저절로 거는 기준(둘 중 하나):** ① 최근 24시간에 1일째가 된 사람이 **5명 이상이고 어제까지 확인되던 사람의 30% 이상**(오래 끊긴 사람은 양쪽에서 뺀다) ② 연락 예정인 사람과 최근 24시간에 연락한 사람의 합이 **5명과 연락처 등록자의 2% 중 큰 값을 넘음**. 날짜를 센 직후에 보므로 다음 날 09:00보다 먼저 걸린다.
@@ -2623,7 +2626,7 @@ python-dotenv==1.1.*
   - `FIREBASE_CREDENTIALS`: FCM 인증 키 JSON
   - `ADMIN_SECRET_KEY`: Admin API 인증 키 (Postman에서 앱 버전 설정 시 사용)
   - `DISCORD_WEBHOOK_URL`: 에러 알림 Discord 웹훅 URL (§10.5 운영 모니터링). 미설정 시 알림 기능 자동 비활성(no-op)이라 로컬/테스트에 안전
-  - 나를 위한 안부(§4.7.2): `SELF_CARE_ENABLED`(기본 꺼짐 → 404), `SELF_CARE_ENC_KEY`(없으면 켜지지 않음. ⚠️ **잃으면 등록된 내용을 되살릴 수 없다** — 따로 보관), `MAIL_BACKEND=resend`(없으면 메일이 나가지 않고 503), `RESEND_API_KEY`, `MAIL_FROM`(선택)
+  - 나를 위한 안부(§4.7.2): `SELF_CARE_ENABLED`(기본 꺼짐 → 404), `SELF_CARE_ENC_KEY`(없으면 켜지지 않음. ⚠️ **잃으면 등록된 내용을 되살릴 수 없다** — 따로 보관), `MAIL_BACKEND=resend`(없으면 메일이 나가지 않고 503), `RESEND_API_KEY`, `MAIL_FROM`(선택), `PUBLIC_BASE_URL`(§6.9), `MAIL_DAILY_ALERT`(선택, 기본 70)
 
 **Dockerfile (Railway 배포 설정):**
 ```dockerfile
