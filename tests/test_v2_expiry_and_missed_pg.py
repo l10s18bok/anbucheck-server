@@ -162,5 +162,5 @@ def test_missed_check_stops_at_time_budget(monkeypatch):
 
 def test_missed_check_concurrency_fits_in_scheduler_pool():
     import services.scheduler as sch
-    assert sch.MISSED_CHECK_CONCURRENCY <= sch._SCHED_POOL_MAX - 6
+    assert sch.MISSED_CHECK_CONCURRENCY <= sch._SCHED_POOL_MAX - 7
     assert sch.MISSED_CHECK_CONCURRENCY == 8 and sch._SCHED_POOL_MAX == 16

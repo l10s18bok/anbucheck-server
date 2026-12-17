@@ -2308,6 +2308,7 @@ print(f'통과 {ok}건'); [print(' ✗', b) for b in bad]
 - **알림:** type `self_care_check`. Android는 v2(태그 `anbu_safety_net`), iPhone은 `apns-collapse-id=anbu_self_care`. 문구 순서는 `pick_message`, 원문은 앱 저장소 `.ref/나를-위한-안부-화면과-문구.md` §1. 이 알림이 가는 사람에게는 §6.1의 +2시간 Android 안내를 보내지 않는다(+60분 안내와 보호자 경고는 그대로).
 - **연락할 시각:** N일째에 `contact_due_at` = 다음 날 현지 09:00. 연락받을 분이 없거나 모두 거절했으면 정하지 않고, 알림에서도 연락을 예고하지 않는다.
 - **확인되면:** `missed_days` 0, `contact_due_at` 비움. 늦게 온 지난 기록은 그 날짜까지만 확인된 것으로 보고 그 뒤에 센 날은 남긴다.
+- ⚠️ **등록한 사람이 생긴 뒤에는 `SELF_CARE_ENABLED`를 끄지 말 것.** 꺼진 동안 온 안부는 본인 확인으로 남지 않아, 다시 켜면 멀쩡한 사람의 날짜가 늘 수 있다. 급히 멈출 때는 보내기만 막는 별도 스위치를 쓴다(대량 발송 차단과 함께 만들 예정).
 
 ---
 

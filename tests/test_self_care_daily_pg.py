@@ -176,6 +176,8 @@ def test_counts_once_a_day_and_sets_contact_at_next_morning_9(pushes):
             "오늘 괜찮으세요", "이틀째 소식이 ", "3일째 소식이 ", "4일째 소식을 ", "아직 소식이 없"]
         assert "12월 18일까지" in pushes[2]["body"]
         assert pushes[0]["ttl"] == 23 * 3600 and pushes[4]["ttl"] == 13 * 3600  # 마지막 날 것은 다음 날 9시까지
+        await days_pass(1, CHECK + 5 * DAY)  # 연락이 늦어져 예정 시각이 지난 날에도 잠든 폰에 닿을 만큼 보관한다
+        assert pushes[5]["ttl"] == 23 * 3600
     with_db(body)
 
 

@@ -209,6 +209,7 @@ async def _push_one(row: asyncpg.Record, now: datetime) -> bool:
         contacted=row["contacted"], heartbeat_came=row["heartbeat_came"],
     )
     # 다음 날 알림이 오기 전까지만 보관한다. 마지막 날 것은 연락하는 시각까지다.
-    ttl = min(PUSH_TTL, row["contact_due_at"] - now) if row["contact_due_at"] else PUSH_TTL
+    due = row["contact_due_at"]
+    ttl = min(PUSH_TTL, due - now) if due and due > now else PUSH_TTL
     return await push_self_care_check(
-        row["fcm_token"], row["platform"], title, body, ttl_seconds=max(60, int(ttl.total_seconds())))
+        row["fcm_token"], row["platform"], title, body, ttl_seconds=int(ttl.total_seconds()))
