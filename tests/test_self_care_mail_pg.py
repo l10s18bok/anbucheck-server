@@ -263,6 +263,36 @@ def test_if_every_mail_fails_contact_is_tried_again_next_day():
     with_db(body)
 
 
+def test_answer_lost_after_the_mail_was_accepted():
+    """업체가 받았는데 답이 끊겼다 — 같은 열쇠와 같은 내용으로 다시 보내 한 통만 간다."""
+    async def body(db):
+        uid, _ = await start(db, after=2)
+        await days_pass(2)
+        FakeResend.fail = (500, "lost")
+        await tick(db, nine(2))
+        assert (await row(db, uid))["contact_sent_at"] is None
+        FakeResend.fail = None
+        await tick(db, nine(2) + timedelta(minutes=1))
+        assert len(mails(HER)) == 1 and (await row(db, uid))["contact_sent_at"]
+    with_db(body)
+
+
+def test_a_mail_the_provider_never_took_is_not_called_sent():
+    """첫날 받는 분의 메일이 끝내 실패했다면, 다음 날 것은 새 메일로 나가야 한다."""
+    async def body(db):
+        uid, _ = await start(db, after=2)
+        await days_pass(2)
+        FakeResend.fail = (500, "lost")
+        await tick(db, nine(2))
+        FakeResend.mails.clear()
+        await tick(db, nine(2) + timedelta(hours=23))  # 포기
+        FakeResend.fail = None
+        await days_pass(1, CHECK + 3 * DAY)
+        await tick(db, nine(4))
+        assert len(mails(HER)) == 1 and "3일째" in mails(HER)[0]["subject"]
+    with_db(body)
+
+
 def test_giving_up_before_the_key_expires():
     async def body(db):
         uid, _ = await start(db, after=2)
@@ -399,6 +429,7 @@ def test_an_old_record_that_arrives_after_contact_also_counts_as_safe():
         assert (await row(db, uid))["missed_days"] == 1
         await tick(db, CHECK + 4 * DAY - timedelta(hours=7))
         assert len(mails(HER)) == 2
+        assert mails(HER)[1]["text"].startswith("12월 18일 오후 1:00에 ")  # 기록의 날짜만 아는 값(23:59)을 적지 않는다
         await days_pass(1, CHECK + 4 * DAY)  # 18일 → 둘째 날
         assert (await row(db, uid))["contact_due_at"] == nine(5)
         await tick(db, nine(5))
@@ -434,6 +465,15 @@ def test_pressing_after_contact_says_they_were_told():
         assert await db.fetchval("SELECT count(*) FROM self_care_messages WHERE kind = 'safe'") == 1
         res = (await call("POST", f"{SC}/confirm", token, {}))[1]
         assert res["contact_sent_at"] and res["safe_sent"] is True  # 앱을 열면 연락한 일을 알린다
+    with_db(body)
+
+
+def test_page_does_not_say_we_will_not_contact_when_we_already_did():
+    async def body(db):
+        uid, _ = await contacted(db)
+        await page("POST", link(mails(HER)[0]))  # 받은 분이 거절해 무사 소식을 보낼 곳이 없다
+        assert await page("POST", link(mails()[0])) == (200, "안부 안부가 확인되었습니다.")
+        assert await db.fetchval("SELECT count(*) FROM self_care_messages WHERE kind = 'safe'") == 0
     with_db(body)
 
 

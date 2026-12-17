@@ -1462,7 +1462,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "mail_self_care_contact_intro": "Vi har inte fått något livstecken från {name} på {days}\u00a0dagar.\nHär är meddelandet som {name} skrev i förväg för en sådan situation.",
         "mail_self_care_location_note": "Det här är den senaste platsen som {name} sparade. {name} kan vara någon annanstans nu.",
         "mail_self_care_contact_after": "När vi får ett livstecken från {name} igen meddelar vi dig via e-post.",
-        "mail_self_care_refuse": "Få inte fler sådana mejl",
+        "mail_self_care_refuse": "Sluta ta emot de här mejlen",
         "mail_self_care_safe_subject": "[Anbu] {name}: livstecken bekräftat",
         "mail_self_care_safe_body": "Vi har fått ett livstecken från {name} igen ({when}).\n\nTack för din omtanke.",
         "page_self_care_ask": "Tryck på knappen nedan för att bekräfta att allt är bra.",

@@ -30,12 +30,21 @@ class FakeResend(BaseHTTPRequestHandler):
     """Resend 흉내 — 받은 메일을 모으고, fail에 (코드, 이름)을 넣으면 그대로 거절한다."""
     mails: list = []
     fail = None
+    accepted: dict = {}  # 실제 업체처럼 같은 열쇠는 한 번만 받는다(내용이 다르면 409)
 
     def do_POST(self):
         mail = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.fail:
+        key = self.headers["Idempotency-Key"]
+        if key in self.accepted:
+            same = self.accepted[key] == mail
+            code, body = (200, {"id": "re_same"}) if same else (409, {"name": "invalid_idempotent_request"})
+        elif self.fail:
             code, body = self.fail[0], {"name": self.fail[1], "message": f"bad {mail['to'][0]}"}
+            if self.fail[1] == "lost":  # 받아 놓고 답이 끊긴 경우
+                self.accepted[key] = mail
+                self.mails.append({**mail, "key": key})
         else:
+            self.accepted[key] = mail
             self.mails.append({**mail, "key": self.headers["Idempotency-Key"], "auth": self.headers["Authorization"]})
             code, body = 200, {"id": f"re_{len(self.mails)}"}
         data = json.dumps(body).encode()
@@ -50,7 +59,7 @@ class FakeResend(BaseHTTPRequestHandler):
 
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
-    FakeResend.mails, FakeResend.fail = [], None
+    FakeResend.mails, FakeResend.fail, FakeResend.accepted = [], None, {}
     server = HTTPServer(("127.0.0.1", 0), FakeResend)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("SELF_CARE_ENABLED", "true")

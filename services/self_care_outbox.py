@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, time as clock, timedelta
 from zoneinfo import ZoneInfo
 
 import asyncpg
@@ -37,6 +37,10 @@ _RETRY_MIN = (1, 2, 5, 10, 20, 30)
 _MAX_SECONDS = 40
 # 업체의 초당 요청 한도에 걸리지 않게 띄우는 간격. 걸리면 그 분에는 더 보내지 못한다.
 _GAP_SECONDS = 0.5
+
+
+# 뒤늦게 온 지난 기록으로 확인됐을 때 `last_proof_at`에 넣는 시각 — 날짜만 뜻이 있다(self_care_alive).
+DATE_ONLY = clock(23, 59, 58, 999999)
 
 
 def _zone(name: str | None) -> ZoneInfo:
@@ -117,7 +121,9 @@ async def queue_contact_mail(db: asyncpg.Connection, row: asyncpg.Record, now: d
             locale, profile["nickname"], row["missed_days"], profile["message"], location=location,
             refuse_url=await make_link(db, user_id, "refuse", locale=locale, now=now, value_hash=to_hash))
         await _enqueue(
-            db, user_id, "contact", to, mail, dedupe_key=f"contact:{user_id}:{_cycle(row)}:{to_hash}",
+            db, user_id, "contact", to, mail,
+            # 날수를 넣는다 — 모두 실패해 다음 날 다시 만든 메일은 내용이 다르므로 새 열쇠여야 한다.
+            dedupe_key=f"contact:{user_id}:{_cycle(row)}:{row['missed_days']}:{to_hash}",
             now=now, expires_at=now + GIVE_UP_AFTER,
             keep={"to": to, "nickname": profile["nickname"], "locale": locale, "tz": row["tz"]})
     await db.execute(
@@ -147,7 +153,9 @@ async def queue_safe_mail(
         for r in rows:
             if not r["refused"]:
                 kept = decrypt_json(r["payload_enc"])["keep"]
-                at = now if leaving else r["proof_at"]
+                # 날짜만 아는 값이면 그 기록을 방금 받은 것이다 — 매분 도는 작업이라 지금이 받은 시각이다.
+                date_only = (r["proof_at"].second, r["proof_at"].microsecond) == (DATE_ONLY.second, DATE_ONLY.microsecond)
+                at = now if leaving or date_only else r["proof_at"]
                 await _enqueue(
                     db, r["user_id"], "safe", kept["to"],
                     safe_mail(kept["locale"], kept["nickname"], at.astimezone(_zone(kept["tz"]))),

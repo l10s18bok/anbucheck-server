@@ -83,8 +83,13 @@ async def press(link: asyncpg.Record | None = Depends(_link), db: asyncpg.Connec
     if link["kind"] == "refuse":
         await self_care_links.refuse(db, link["user_id"], link["value_hash"], now)
         return _page(locale, ["✓"])
-    told_safe = await self_care_alive.confirm_from_mail(db, link["user_id"], now)
-    if told_safe is None:
+    result = await self_care_alive.confirm_from_mail(db, link["user_id"], now)
+    if result is None:
         return _page(locale, [], status=410)
-    return _page(locale, [get_message(locale, "page_self_care_done"),
-                          get_message(locale, "page_self_care_told_safe" if told_safe else "page_self_care_no_contact")])
+    contacted, told_safe = result
+    lines = ["page_self_care_done"]
+    if told_safe:
+        lines.append("page_self_care_told_safe")
+    elif not contacted:  # 연락했지만 모두 거절해 전할 곳이 없으면 첫 줄만 보여 준다
+        lines.append("page_self_care_no_contact")
+    return _page(locale, [get_message(locale, k) for k in lines])

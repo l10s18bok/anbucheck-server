@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, time, timedelta, tzinfo
+from datetime import date, datetime, tzinfo
 
 import asyncpg
 from fastapi import HTTPException, status
@@ -60,8 +60,7 @@ async def confirm_from_heartbeat(
                                   LEAST(missed_days, GREATEST(COALESCE(last_counted_date - $3::date, 0), 0)) AS missed
                              FROM self_care WHERE user_id = $1 FOR UPDATE) n
                     WHERE sc.user_id = n.user_id""",
-                # 그날이 끝나기 직전 — 날짜만 뜻이 있다.
-                user_id, datetime.combine(past_day, time.max, tzinfo=tz) - timedelta(seconds=1), past_day,
+                user_id, datetime.combine(past_day, outbox.DATE_ONLY, tzinfo=tz), past_day,
             )
     except Exception as e:  # noqa: BLE001
         logger.error("[셀프케어] 안부로 확인 실패 user_id=%s: %r", user_id, e)
@@ -93,8 +92,8 @@ async def confirm_from_app(db: asyncpg.Connection, user_id: int, locale: str | N
     }
 
 
-async def confirm_from_mail(db: asyncpg.Connection, user_id: int, now: datetime) -> bool | None:
-    """본인 메일의 확인 페이지에서 [괜찮아요]를 눌렀다. 무사 소식을 전하면 True, 그만둔 사람이면 None.
+async def confirm_from_mail(db: asyncpg.Connection, user_id: int, now: datetime) -> tuple[bool, bool] | None:
+    """본인 메일의 확인 페이지에서 [괜찮아요]를 눌렀다. (이미 연락했는가, 무사 소식을 전하는가). 그만둔 사람이면 None.
 
     연락 기록은 남긴다 — 앱을 열었을 때 연락했다고 알려야 한다.
     """
@@ -102,7 +101,7 @@ async def confirm_from_mail(db: asyncpg.Connection, user_id: int, now: datetime)
     if old is None:
         return None
     logger.info("[셀프케어] 메일에서 본인 확인 user_id=%s %d일째", user_id, old["missed_days"])
-    return await tell_safe(db, user_id, old["contact_sent_at"], now)
+    return old["contact_sent_at"] is not None, await tell_safe(db, user_id, old["contact_sent_at"], now)
 
 
 async def tell_safe(db: asyncpg.Connection, user_id: int, contacted_at: datetime | None, now: datetime) -> bool:

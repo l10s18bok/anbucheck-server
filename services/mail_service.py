@@ -56,8 +56,6 @@ def _post(payload: dict, idempotency_key: str) -> str | None:
             name = str(json.loads(e.read()).get("name"))[:60]
         except Exception:  # noqa: BLE001 — JSON이 아닌 오류 페이지
             name = "unknown"
-        if e.code == 409 and name == "invalid_idempotent_request":
-            return None  # 같은 열쇠로 이미 받아 준 메일이 있다 — 나간 것이다
         raise MailError(f"Resend {e.code} {name}", rejected=e.code == 422, limited=e.code == 429) from None
     except (OSError, http.client.HTTPException) as e:  # URLError·시간 초과·연결 끊김
         raise MailError(f"Resend 연결 실패 ({type(e).__name__})") from None
@@ -71,6 +69,7 @@ async def send_mail(
     *, to: str, subject: str, text: str, idempotency_key: str, html: str | None = None
 ) -> str | None:
     """메일 1통. 업체가 준 번호를 돌려주고, 실패하면 MailError. 같은 idempotency_key는 24시간 안에 한 번만 나간다.
+    ⚠️ 같은 열쇠에는 글자까지 같은 내용만 보낸다. 내용이 다르면 업체가 409로 거절하고 메일은 나가지 않는다.
 
     html을 주면 text는 글자만 읽는 프로그램에 보인다.
     """
