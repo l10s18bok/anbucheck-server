@@ -12,6 +12,7 @@ from models.device import (
     StepsBackfillIn, StepsBackfillOut, ShareStepsIn, ShareStepsOut,
 )
 from models.guardian import StepHistoryOut
+from services import send_gate
 from services.step_backfill import backfill_steps
 from services.subject_service import record_steps_snapshot
 from services.timezone_sync import validated_new_timezone
@@ -93,6 +94,7 @@ async def get_my_device(
         subscription_plan=sub_plan,
         guardian_count=guardian_count,
         reachable_guardian_count=reachable_guardian_count,
+        send_blocked=await send_gate.is_blocked(db, user["user_id"]),
         is_also_subject=is_also_subject,
         invite_code=invite_code,
         android_v2_test=bool(row["android_v2_test"]),

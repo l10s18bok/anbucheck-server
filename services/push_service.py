@@ -696,13 +696,17 @@ async def push_send_paused(fcm_token: str, locale: str = "ko_KR", *, was_trial: 
     """구독(무료 체험)이 끝나 **안부 보내기가 멈춘** 날 본인에게 — 기존 만료 푸시 대신 보낸다(services/send_gate).
 
     type은 기존 만료와 같게 둔다 — 앱이 같은 동선(구독 화면)으로 연다. iOS 확장 허용목록에 넣지 말 것(구독 계열).
+
+    `send_paused="1"`: iOS 확장이 이 표시를 보면 **안부를 보내지 않고** 멈춤 상태만 적고 미리 깔린 미전송 예약 알림
+    (`anbu_offline_<날짜>`, 최대 7일치)을 지운다 — 서버가 정시 푸시를 멈추면 그 예약이 매일 "안부를 아직 전하지 못했습니다"로
+    뜨기 때문이다(2026-12-18). 알림 본문은 원본 그대로 뜬다. Android는 이 표시를 쓰지 않는다(앱이 안부 응답으로 안다).
     """
     key = "push_send_paused_trial_body" if was_trial else "push_send_paused_subscription_body"
     return await send_push(
         fcm_token,
         title=get_message(locale, "push_subscription_expired_title"),
         body=get_message(locale, key),
-        data={"type": "subscription_expired"},
+        data={"type": "subscription_expired", "send_paused": "1"},
     )
 
 

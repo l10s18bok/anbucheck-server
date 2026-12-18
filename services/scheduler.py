@@ -716,6 +716,21 @@ def _on_job_skipped(event) -> None:
 # 푸시 전용 잡 공통 — 선점한 대상에게 동시 발송하고 FCM이 수락하지 않은 건만 선점 해제
 # ─────────────────────────────────────────────────────────────
 
+async def _drop_blocked(db: asyncpg.Connection, targets):
+    """선점한 대상에서 **안부 보내기가 멈춘 사람**(services/send_gate)을 뺀다.
+
+    구독이 끝나면 대상자에게 가는 안부 계열 푸시(iOS 정시·Android v2·+60분·+2시간)를 모두 멈춘다(2026-12-18 사용자 결정 —
+    앱도 알람·워커·미전송 예약 알림을 멈춘다, 앱 PRD §9.8.1). 공용 선점 SQL은 건드리지 않고 선점 **뒤에** 거른다.
+    뺀 행은 선점을 풀지 않는다 — 다음 tick에 다시 잡히지 않고 그날 슬롯을 쓴 것으로 끝난다.
+    다시 구독하면(본인 또는 지켜보는 보호자) 다음 예약시각부터 이 필터를 그냥 통과해 자연히 다시 보낸다 —
+    그 푸시를 받은 앱이 안부를 보내고 `blocked: false`를 받아 알람·워커·미전송 예약을 되살린다.
+    """
+    if not targets:
+        return targets
+    blocked = await send_gate.blocked_user_ids(db, [t["user_id"] for t in targets])
+    return [t for t in targets if t["user_id"] not in blocked] if blocked else targets
+
+
 async def _send_claimed_pushes(targets, *, slot_column: str, push_fn) -> int:
     """선점한 대상에게 동시에(상한 _PUSH_JOB_CONCURRENCY) 푸시하고 성공 건수를 돌려준다.
 
@@ -821,6 +836,7 @@ async def job_ios_heartbeat_trigger() -> None:
             need_fcm_token=True,
             need_push_heartbeat=True,
         )
+        targets = await _drop_blocked(db, targets)
     if not targets:
         return
 
@@ -918,12 +934,7 @@ async def job_early_safety_net() -> None:
             # v2 기기도 받는다(2026-11-30) — +10분 v2로도 못 보낸 기기의 다음 구제 단계다. 예전 시험 기간에는
             # 시험 기기를 뺐다(이 푸시의 임시 허용이 v2 실패일 결과를 흐려서). 이제 시험 기기도 운영과 같다.
         )
-        # 구독이 끝나 안부 보내기가 멈춘 사람은 뺀다(services/send_gate). 공용 선점 SQL은 건드리지 않고 선점 뒤에
-        # 거른다 — 뺀 행은 선점을 풀지 않으므로 다음 tick에 다시 잡히지 않는다(그날 슬롯을 쓴 것으로 끝난다).
-        if targets:
-            blocked = await send_gate.blocked_user_ids(db, [t["user_id"] for t in targets])
-            if blocked:
-                targets = [t for t in targets if t["user_id"] not in blocked]
+        targets = await _drop_blocked(db, targets)  # 안부 보내기가 멈춘 사람 제외
     if not targets:
         return
 
@@ -991,6 +1002,7 @@ async def job_android_v2_trigger() -> None:
             # 시험 모드 기기, 또는 전체 확대 스위치(ANDROID_V2_ALL_DEVICES) + v2 지원 앱. 자동 제외 기기는 빠진다.
             android_v2_targets=True,
         )
+        targets = await _drop_blocked(db, targets)
     if not targets:
         return
 
