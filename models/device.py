@@ -78,8 +78,6 @@ class DeviceInfoOut(BaseModel):
     guardian_count: int = 0
     # 무료 체험·구독이 끝나지 않은 보호자 수 — 앱이 긴급·보고 버튼을 켤지 정한다.
     reachable_guardian_count: int = 0
-    # 구독이 끝나 안부 보내기가 멈췄는가(services/send_gate) — 앱이 알람·워커·미전송 예약을 멈추거나 되살린다.
-    send_blocked: bool = False
     is_also_subject: bool = False
     invite_code: str | None = None
     # Android FCM v2 실기기 시험 모드(시험 전용) — 앱이 알람 끔·one-off +5분을 적용한다.

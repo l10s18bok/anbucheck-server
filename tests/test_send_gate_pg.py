@@ -34,11 +34,11 @@ async def watch(db, guardian, subject):
 
 @pytest.fixture
 def sent(monkeypatch):
-    """보낸 푸시를 모은다 — (토큰, 본문, type, send_paused)."""
+    """보낸 푸시를 모은다 — (토큰, 본문, type)."""
     box = []
 
     async def fake(token, title, body, data=None, **kw):
-        box.append((token, body, (data or {}).get("type"), (data or {}).get("send_paused")))
+        box.append((token, body, (data or {}).get("type")))
         return True
     monkeypatch.setattr("services.push_service.send_push", fake)
     return box
@@ -149,64 +149,6 @@ def test_early_safety_net_skips_blocked(monkeypatch):
     run(body)
 
 
-@pytest.mark.parametrize("job", ["ios", "android_v2"])
-def test_trigger_pushes_skip_blocked_and_come_back_after_paying(monkeypatch, job):
-    """iOS 정시 푸시·Android v2도 멈춘 사람에게는 보내지 않는다(2026-12-18). 다시 결제하면 다음 슬롯부터 그냥 다시 간다."""
-    from services import scheduler
-    import services.android_v2 as v2
-    pushed = []
-
-    async def fake(token, locale="ko_KR", **kw):
-        pushed.append(token)
-        return True
-    if job == "ios":
-        monkeypatch.setattr("services.push_service.push_heartbeat_trigger", fake)
-        run_job, offset, platform = scheduler.job_ios_heartbeat_trigger, scheduler.OFFSET_IOS_TRIGGER, "ios"
-    else:
-        monkeypatch.setattr("services.push_service.push_android_v2_trigger", fake)
-        monkeypatch.setattr(scheduler, "ENABLE_ANDROID_V2_TRIGGER", True)
-        monkeypatch.setattr(v2, "ANDROID_V2_ALL_DEVICES", True)
-        run_job, offset, platform = scheduler.job_android_v2_trigger, scheduler.OFFSET_ANDROID_V2_TRIGGER, "android"
-    now = datetime.now(UTC)
-    due = now - timedelta(minutes=offset + 1)  # 창 안
-    yesterday = now - timedelta(days=2)
-
-    async def body(database):
-        async with database.get_pool().acquire() as db:
-            kw = dict(platform=platform, tz="UTC", hour=due.hour, minute=due.minute, last_seen=yesterday)
-            stopped = await person(db, plan="expired", days=-1, **kw)
-            going = await person(db, plan="yearly", days=100, **kw)
-            # 본인은 끝났지만 지켜보는 보호자가 결제 중 — 막히지 않는다
-            covered = await person(db, plan="expired", days=-1, **kw)
-            await watch(db, await person(db, plan="yearly", days=300, invite=False), covered)
-        await run_job()
-        assert sorted(pushed) == sorted([await _token(database, going), await _token(database, covered)])
-        pushed.clear()
-        await run_job()
-        assert pushed == []  # 뺀 사람은 선점이 풀리지 않는다
-        # 다시 결제하면 다음 슬롯(내일)부터 간다 — 여기서는 슬롯을 비워 다음 날을 흉내 낸다
-        async with database.get_pool().acquire() as db:
-            await db.execute("UPDATE subscriptions SET plan = 'yearly', expires_at = NOW() + interval '100 days' WHERE user_id = $1", stopped)
-            await db.execute("UPDATE devices SET ios_trigger_slot = NULL, android_v2_trigger_slot = NULL WHERE user_id = $1", stopped)
-        await run_job()
-        assert pushed == [await _token(database, stopped)]
-    run(body)
-
-
-def test_devices_me_says_whether_sending_is_paused():
-    """앱이 열릴 때 멈춤을 알 수 있게 `/devices/me`에 send_blocked를 싣는다."""
-    async def body(database):
-        async with database.get_pool().acquire() as db:
-            stopped = await person(db, plan="expired", days=-1)
-            ok = await person(db, plan="yearly", days=100)
-            tokens = {u: await db.fetchval("SELECT device_token FROM users WHERE id = $1", u) for u in (stopped, ok)}
-        status, a = await call("GET", "/api/v1/devices/me", tokens[stopped])
-        assert status == 200 and a["send_blocked"] is True
-        status, b = await call("GET", "/api/v1/devices/me", tokens[ok])
-        assert status == 200 and b["send_blocked"] is False
-    run(body)
-
-
 # ─────────────────────────── 만료 당일 ───────────────────────────
 
 def test_expiry_day_message_depends_on_who(sent):
@@ -230,18 +172,14 @@ def test_expiry_day_message_depends_on_who(sent):
             tokens = {u: await db.fetchval("SELECT fcm_token FROM devices WHERE user_id = $1", u)
                       for u in (trial_alone, paid_alone, covered, covered_watching, guardian_only, a, b)}
         await scheduler.job_subscription_expire_check()
-        got = {t: body for t, body, _, _ in sent}
-        paused = {t: p for t, _, _, p in sent}
+        got = {t: body for t, body, _ in sent}
         assert got[tokens[trial_alone]] == KO["push_send_paused_trial_body"]
         assert got[tokens[paid_alone]] == KO["push_send_paused_subscription_body"]
         assert tokens[covered] not in got
         assert got[tokens[covered_watching]] == KO["push_subscription_expired_body"]
         assert got[tokens[guardian_only]] == KO["push_subscription_expired_body"]
         assert got[tokens[a]] == got[tokens[b]] == KO["push_send_paused_trial_body"]
-        assert {t for _, _, t, _ in sent} == {"subscription_expired"}
-        # 멈춘 사람에게 가는 것만 iOS 확장이 미전송 예약을 지우는 표시를 단다
-        assert paused[tokens[trial_alone]] == paused[tokens[paid_alone]] == "1"
-        assert paused[tokens[covered_watching]] is None and paused[tokens[guardian_only]] is None
+        assert {t for _, _, t in sent} == {"subscription_expired"}
         async with database.get_pool().acquire() as db:
             assert await db.fetchval("SELECT count(*) FROM subscriptions WHERE plan = 'expired'") == 7
     run(body)
@@ -274,9 +212,9 @@ def test_trial_ending_notice_once_and_only_for_people_who_would_stop(sent):
         # 한밤중(서울 03시)에는 보내지 않는다
         assert await scheduler.job_trial_ending_notice(datetime(2026, 12, 18, 3, 0, tzinfo=seoul).astimezone(UTC)) == 0
         assert await scheduler.job_trial_ending_notice(now) == 2
-        got = {t: body for t, body, _, _ in sent}
+        got = {t: body for t, body, _ in sent}
         assert got == {tokens[seven]: KO["push_trial_ending_7d_body"], tokens[one]: KO["push_trial_ending_1d_body"]}
-        assert {t for _, _, t, _ in sent} == {"trial_ending"}
+        assert {t for _, _, t in sent} == {"trial_ending"}
         # 한 시간 뒤 다시 돌아도 같은 체험에는 두 번 보내지 않는다
         assert await scheduler.job_trial_ending_notice(now + timedelta(hours=1)) == 0
     run(body)
