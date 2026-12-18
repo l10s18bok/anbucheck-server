@@ -1,4 +1,4 @@
-"""구독이 끝나 안부 보내기가 멈추는 경우 — 실제 Postgres(services/send_gate, 최종보고 §1-9·§7).
+"""지금 안부를 받을 사람이 없는 경우 — 실제 Postgres(services/no_receiver, 최종보고 §1-9·§7, 2026-12-18).
 
 실행 방법은 tests/test_schedule_claim_pg.py와 같다.
 """
@@ -9,7 +9,7 @@ import pytest
 
 import config  # noqa: F401
 from i18n.messages import MESSAGES
-from services import send_gate
+from services import no_receiver
 from tests.test_schedule_claim_pg import add_device, pytestmark, run  # noqa: F401
 from tests.test_self_care_pg import call, env  # noqa: F401
 
@@ -25,6 +25,12 @@ async def person(db, *, plan="free_trial", days=90, invite=True, role="guardian"
             """INSERT INTO subscriptions (user_id, plan, expires_at)
                VALUES ($1, $2, NOW() + make_interval(days => $3))""", uid, plan, days)
     return uid
+
+
+async def self_care(db, uid, status="active"):
+    await db.execute(
+        """INSERT INTO self_care (user_id, status, locale, last_proof_at) VALUES ($1, $2, 'ko_KR', NOW())""",
+        uid, status)
 
 
 async def watch(db, guardian, subject):
@@ -44,47 +50,64 @@ def sent(monkeypatch):
     return box
 
 
-# ─────────────────────────── 멈춤 조건 ───────────────────────────
+# ─────────────────────────── 받을 사람 없음 판정 ───────────────────────────
 
-def test_blocked_only_when_nobody_pays():
+def test_no_receiver_only_when_no_paying_guardian_and_no_self_care():
     async def body(database):
         async with database.get_pool().acquire() as db:
-            alone = await person(db, plan="expired", days=-1)
+            alone_expired = await person(db, plan="expired", days=-1)
+            # ⚠️ 옛 "멈춤"과 반대 — 본인이 구독 중이어도 보호자·나를 위한 안부가 없으면 받을 사람이 없다
+            alone_paying = await person(db, plan="yearly", days=300)
             covered = await person(db, plan="expired", days=-1)
             await watch(db, await person(db, plan="yearly", days=300, invite=False), covered)
             covered_by_expired = await person(db, plan="expired", days=-1)
             await watch(db, await person(db, plan="expired", days=-5, invite=False), covered_by_expired)
-            own_active = await person(db, plan="free_trial", days=10)
-            trial_passed = await person(db, plan="free_trial", days=-1)  # 아직 expired로 안 바뀐 체험
+            self_care_on = await person(db, plan="free_trial", days=10)
+            await self_care(db, self_care_on)
+            self_care_paused = await person(db, plan="free_trial", days=10)
+            await self_care(db, self_care_paused, status="paused")
+            self_care_sub_ended = await person(db, plan="free_trial", days=-1)  # 아직 expired로 안 바뀐 체험
+            await self_care(db, self_care_sub_ended)
             no_code = await person(db, plan="expired", days=-1, invite=False)
-            old_subject = await person(db, role="subject", plan=None)
-            blocked = await send_gate.blocked_user_ids(
-                db, [alone, covered, covered_by_expired, own_active, trial_passed, no_code, old_subject])
-            assert blocked == {alone, covered_by_expired, trial_passed}
-            assert await send_gate.is_blocked(db, alone)
-            assert not await send_gate.is_blocked(db, old_subject)
+            old_subject_alone = await person(db, role="subject", plan=None)
+            old_subject_covered = await person(db, role="subject", plan=None)
+            await watch(db, await person(db, plan="free_trial", days=30, invite=False), old_subject_covered)
+            everyone = [alone_expired, alone_paying, covered, covered_by_expired, self_care_on, self_care_paused,
+                        self_care_sub_ended, no_code, old_subject_alone, old_subject_covered]
+            got = await no_receiver.no_receiver_user_ids(db, everyone)
+            assert got == {alone_expired, alone_paying, covered_by_expired, self_care_paused,
+                           self_care_sub_ended, old_subject_alone}
+            assert await no_receiver.has_no_receiver(db, alone_paying)
+            assert not await no_receiver.has_no_receiver(db, covered)
+            assert not await no_receiver.has_no_receiver(db, no_code)
     run(body)
 
 
-def test_heartbeat_is_kept_and_answer_says_blocked():
-    """멈춘 사람의 안부도 받아 기록하고(last_seen), 응답에 blocked를 싣는다 — 다시 보낸 요청에도."""
+def test_heartbeat_is_kept_and_answer_says_no_receiver():
+    """받을 사람이 없어도 안부를 받아 기록하고(last_seen), 응답에 no_receiver를 싣는다 — 다시 보낸 요청에도.
+    /devices/me에도 같은 값이 실린다."""
     async def body(database):
         async with database.get_pool().acquire() as db:
-            uid = await person(db, plan="expired", days=-1)
+            uid = await person(db, plan="yearly", days=100)
             token = await db.fetchval("SELECT device_token FROM users WHERE id = $1", uid)
             device_id = await db.fetchval("SELECT device_id FROM devices WHERE user_id = $1", uid)
-            ok = await person(db, plan="yearly", days=100)
+            ok = await person(db, plan="expired", days=-1)
+            await watch(db, await person(db, plan="yearly", days=300, invite=False), ok)
             ok_token = await db.fetchval("SELECT device_token FROM users WHERE id = $1", ok)
             ok_device = await db.fetchval("SELECT device_id FROM devices WHERE user_id = $1", ok)
         key = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d") + "_18:00"
         beat = {"device_id": device_id, "timestamp": datetime.now(UTC).isoformat(),
                 "suspicious": False, "scheduled_key": key}
         status, first = await call("POST", "/api/v1/heartbeat", token, beat)
-        assert status == 200 and first["blocked"] is True
+        assert status == 200 and first["no_receiver"] is True
         status, again = await call("POST", "/api/v1/heartbeat", token, beat)  # 같은 키 — 중복 처리 경로
-        assert status == 200 and again["blocked"] is True
+        assert status == 200 and again["no_receiver"] is True
         status, normal = await call("POST", "/api/v1/heartbeat", ok_token, {**beat, "device_id": ok_device})
-        assert status == 200 and normal["blocked"] is False
+        assert status == 200 and normal["no_receiver"] is False
+        status, me = await call("GET", "/api/v1/devices/me", token)
+        assert status == 200 and me["no_receiver"] is True
+        status, me = await call("GET", "/api/v1/devices/me", ok_token)
+        assert status == 200 and me["no_receiver"] is False
         async with database.get_pool().acquire() as db:
             assert await db.fetchval("SELECT count(*) FROM heartbeat_logs WHERE device_id = $1", device_id) == 1
             assert await db.fetchval("SELECT last_seen FROM devices WHERE user_id = $1", uid) > datetime.now(UTC) - timedelta(minutes=1)
@@ -93,7 +116,7 @@ def test_heartbeat_is_kept_and_answer_says_blocked():
 
 # ─────────────────────────── 미전송 안내 ───────────────────────────
 
-def test_missed_check_skips_own_reminder_when_blocked(monkeypatch):
+def test_missed_check_skips_own_reminder_when_no_receiver(monkeypatch):
     from services import scheduler
     pushed = []
 
@@ -104,16 +127,15 @@ def test_missed_check_skips_own_reminder_when_blocked(monkeypatch):
 
     async def body(database):
         async with database.get_pool().acquire() as db:
-            stopped = await person(db, plan="expired", days=-1, platform="android")
-            going = await person(db, plan="yearly", days=100, platform="android")
-            for uid in (stopped, going):
+            nobody = await person(db, plan="yearly", days=100, platform="android")
+            going = await person(db, plan="expired", days=-1, platform="android")
+            await watch(db, await person(db, plan="yearly", days=300, invite=False), going)
+            for uid in (nobody, going):
                 row = await db.fetchrow(
                     """SELECT d.user_id, d.platform, d.fcm_token, d.locale, d.battery_level, d.last_seen
                          FROM devices d WHERE d.user_id = $1""", uid)
                 await scheduler._process_missed_heartbeat(db, dict(row))
-            tokens = {await db.fetchval("SELECT fcm_token FROM devices WHERE user_id = $1", u) for u in (stopped, going)}
-        assert len(pushed) == 1 and pushed[0] in tokens
-        assert pushed[0] == await _token(database, going)
+        assert pushed == [await _token(database, going)]
     run(body)
 
 
@@ -122,7 +144,7 @@ async def _token(database, uid):
         return await db.fetchval("SELECT fcm_token FROM devices WHERE user_id = $1", uid)
 
 
-def test_early_safety_net_skips_blocked(monkeypatch):
+def test_early_safety_net_skips_no_receiver(monkeypatch):
     from services import scheduler
     pushed = []
 
@@ -137,21 +159,31 @@ def test_early_safety_net_skips_blocked(monkeypatch):
     async def body(database):
         async with database.get_pool().acquire() as db:
             kw = dict(platform="android", tz="UTC", hour=due.hour, minute=due.minute, last_seen=yesterday)
-            stopped = await person(db, plan="expired", days=-1, **kw)
-            going = await person(db, plan="yearly", days=100, **kw)
+            nobody = await person(db, plan="yearly", days=100, **kw)
+            going = await person(db, plan="expired", days=-1, **kw)
+            await watch(db, await person(db, plan="yearly", days=300, invite=False), going)
         await scheduler.job_early_safety_net()
         assert pushed == [await _token(database, going)]
         # 뺀 사람은 선점이 풀리지 않아 다음 tick에도 다시 잡히지 않는다
         pushed.clear()
         await scheduler.job_early_safety_net()
         assert pushed == []
-        assert stopped
+        assert nobody
     run(body)
+
+
+def test_triggers_still_go_to_no_receiver(monkeypatch):
+    """iOS 정시 트리거·Android v2는 받을 사람이 없어도 보낸다 — 기록을 잇는다(services/no_receiver)."""
+    import inspect
+    from services import scheduler
+    for job in (scheduler.job_ios_heartbeat_trigger, scheduler.job_android_v2_trigger):
+        src = inspect.getsource(job)
+        assert "no_receiver" not in src, job.__name__
 
 
 # ─────────────────────────── 만료 당일 ───────────────────────────
 
-def test_expiry_day_message_depends_on_who(sent):
+def test_expiry_day_skips_only_people_with_nothing_to_lose(sent):
     from services import scheduler
 
     async def body(database):
@@ -160,28 +192,24 @@ def test_expiry_day_message_depends_on_who(sent):
             paid_alone = await person(db, plan="yearly", days=-1)
             covered = await person(db, plan="free_trial", days=-1)  # 자녀가 결제 — 본인은 아무도 안 지켜봄
             await watch(db, await person(db, plan="yearly", days=300, invite=False), covered)
+            covered_self_care = await person(db, plan="free_trial", days=-1)  # 자녀가 결제 + 나를 위한 안부 이용
+            await watch(db, await person(db, plan="yearly", days=300, invite=False), covered_self_care)
+            await self_care(db, covered_self_care)
             covered_watching = await person(db, plan="free_trial", days=-1)  # 자녀가 결제 + 본인도 누군가를 지켜봄
             await watch(db, await person(db, plan="yearly", days=300, invite=False), covered_watching)
             await watch(db, covered_watching, await person(db, role="subject", plan=None))
             guardian_only = await person(db, plan="free_trial", days=-1, invite=False)
-            # 같은 날 끝난 두 사람이 서로를 지켜본다 — 둘 다 멈춘 것으로 본다
-            a = await person(db, plan="free_trial", days=-1)
-            b = await person(db, plan="free_trial", days=-1)
-            await watch(db, a, b)
-            await watch(db, b, a)
             tokens = {u: await db.fetchval("SELECT fcm_token FROM devices WHERE user_id = $1", u)
-                      for u in (trial_alone, paid_alone, covered, covered_watching, guardian_only, a, b)}
+                      for u in (trial_alone, paid_alone, covered, covered_self_care, covered_watching, guardian_only)}
         await scheduler.job_subscription_expire_check()
         got = {t: body for t, body, _ in sent}
-        assert got[tokens[trial_alone]] == KO["push_send_paused_trial_body"]
-        assert got[tokens[paid_alone]] == KO["push_send_paused_subscription_body"]
+        expired = KO["push_subscription_expired_body"]
         assert tokens[covered] not in got
-        assert got[tokens[covered_watching]] == KO["push_subscription_expired_body"]
-        assert got[tokens[guardian_only]] == KO["push_subscription_expired_body"]
-        assert got[tokens[a]] == got[tokens[b]] == KO["push_send_paused_trial_body"]
+        for u in (trial_alone, paid_alone, covered_self_care, covered_watching, guardian_only):
+            assert got[tokens[u]] == expired
         assert {t for _, _, t in sent} == {"subscription_expired"}
         async with database.get_pool().acquire() as db:
-            assert await db.fetchval("SELECT count(*) FROM subscriptions WHERE plan = 'expired'") == 7
+            assert await db.fetchval("SELECT count(*) FROM subscriptions WHERE plan = 'expired'") == 6
     run(body)
 
 
@@ -220,10 +248,10 @@ def test_trial_ending_notice_once_and_only_for_people_who_would_stop(sent):
     run(body)
 
 
-def test_new_messages_exist_in_every_language():
-    keys = ["push_trial_ending_7d_body", "push_trial_ending_1d_body",
-            "push_send_paused_trial_body", "push_send_paused_subscription_body"]
+def test_messages_exist_in_every_language():
+    keys = ["push_trial_ending_7d_body", "push_trial_ending_1d_body"]
     for locale, messages in MESSAGES.items():
         for k in keys:
             assert messages.get(k), (locale, k)
             assert "{" not in messages[k], (locale, k)
+        assert "push_send_paused_trial_body" not in messages, locale

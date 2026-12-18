@@ -46,7 +46,7 @@ from database import (
 from i18n.messages import get_message
 from services.alert_service import get_guardian_settings, should_send, should_push
 from services.heartbeat_service import _save_notification_event, _get_active_guardians, _get_invite_code, _push_to_guardians
-from services import db_outage, self_care_daily, send_gate
+from services import db_outage, no_receiver, self_care_daily
 from services.self_care_crypto import is_enabled as self_care_enabled
 from services.self_care_location import forget_old_locations
 from services.schedule_claim import (
@@ -255,11 +255,11 @@ async def _process_missed_heartbeat(db: asyncpg.Connection, row: dict) -> None:
     #    스케줄러가 미수신일마다 하루 1회 발화하므로, 사용자가 무시하면 다음 날 같은
     #    시각에 재발송되어 기존 일일 로컬 안전망 알림의 "무시 시 반복"을 그대로 대체한다.
     #    셀프케어 사용자에게는 같은 시각에 '나를 위한 안부'의 묻는 알림이 가므로 이것은 보내지 않는다.
-    #    구독이 끝나 안부 보내기가 멈춘 사람에게도 보내지 않는다 — 보내 봐야 받을 사람이 없다(services/send_gate).
-    #    그 사람은 아래 보호자 조회도 비어 여기서 끝난다.
+    #    지금 안부를 받을 사람이 없는 사람(구독 중인 보호자 없음 + 나를 위한 안부 미이용)에게도 보내지 않는다 —
+    #    받을 사람이 없는데 재촉하지 않는다(services/no_receiver). 그 사람은 아래 보호자 조회도 비어 여기서 끝난다.
     if row.get("platform") == "android" and row.get("fcm_token") and not await self_care_daily.will_ask(
         db, user_id, now=datetime.now(timezone.utc), local_midnight=row.get("local_midnight") or datetime.now(timezone.utc),
-    ) and not await send_gate.is_blocked(db, user_id):
+    ) and not await no_receiver.has_no_receiver(db, user_id):
         from services.push_service import push_subject_safety_net
         await push_subject_safety_net(row["fcm_token"], row.get("locale") or "ko_KR")
 
@@ -473,9 +473,8 @@ async def job_self_care() -> None:
 async def job_subscription_expire_check() -> None:
     """만료 시각이 지난 구독을 expired로 바꾸고, 그날 알림 하나를 보낸다.
 
-    문구는 받는 사람에 따라 다르다(send_gate.notify_subscription_ended) — 안부 보내기가 멈춘 사람에게는
-    "…안부 보내기가 멈췄습니다", 결제한 보호자 덕에 안부가 계속 가고 지켜보는 사람도 없는 사람에게는 보내지 않고,
-    그 밖에는 기존 "프리미엄 구독이 만료되었습니다". ⚠️ 체험인지는 expired로 바꾸기 **전에** 읽는다.
+    결제한 보호자 덕에 안부가 계속 전해지고 지켜보는 사람도, 나를 위한 안부도 없는 사람에게는 보내지 않고
+    (본인에게 달라지는 것이 없다), 그 밖에는 기존 "프리미엄 구독이 만료되었습니다"(no_receiver.notify_subscription_ended).
     """
     async with get_sched_pool().acquire() as db:
         expired = await db.fetch(
@@ -496,13 +495,12 @@ async def job_subscription_expire_check() -> None:
                 "UPDATE subscriptions SET plan = 'expired', updated_at = NOW() WHERE user_id = $1",
                 row["user_id"],
             )
-        # 모두 expired로 바꾼 **뒤에** 문구를 고른다 — 같은 날 끝난 두 사람이 서로를 지켜볼 때 앞사람 판정이
+        # 모두 expired로 바꾼 **뒤에** 보낼지 정한다 — 같은 날 끝난 두 사람이 서로를 지켜볼 때 앞사람 판정이
         # 아직 안 바뀐 뒷사람 구독을 "살아 있음"으로 보지 않게.
         for row in expired:
             try:
-                await send_gate.notify_subscription_ended(
+                await no_receiver.notify_subscription_ended(
                     db, row["user_id"], row["fcm_token"], row["locale"],
-                    was_trial=row["plan"] == "free_trial",
                 )
             except Exception as e:  # noqa: BLE001 — 한 사람의 실패가 나머지 알림을 막지 않게
                 logger.warning("구독 만료 알림 실패 user_id=%s: %s", row["user_id"], e)
@@ -918,12 +916,13 @@ async def job_early_safety_net() -> None:
             # v2 기기도 받는다(2026-11-30) — +10분 v2로도 못 보낸 기기의 다음 구제 단계다. 예전 시험 기간에는
             # 시험 기기를 뺐다(이 푸시의 임시 허용이 v2 실패일 결과를 흐려서). 이제 시험 기기도 운영과 같다.
         )
-        # 구독이 끝나 안부 보내기가 멈춘 사람은 뺀다(services/send_gate). 공용 선점 SQL은 건드리지 않고 선점 뒤에
+        # 지금 안부를 받을 사람이 없는 사람은 뺀다(services/no_receiver). 공용 선점 SQL은 건드리지 않고 선점 뒤에
         # 거른다 — 뺀 행은 선점을 풀지 않으므로 다음 tick에 다시 잡히지 않는다(그날 슬롯을 쓴 것으로 끝난다).
+        # ⚠️ iOS 정시 트리거·Android v2에는 이 필터를 넣지 않는다 — 기록을 이어야 한다(services/no_receiver).
         if targets:
-            blocked = await send_gate.blocked_user_ids(db, [t["user_id"] for t in targets])
-            if blocked:
-                targets = [t for t in targets if t["user_id"] not in blocked]
+            nobody = await no_receiver.no_receiver_user_ids(db, [t["user_id"] for t in targets])
+            if nobody:
+                targets = [t for t in targets if t["user_id"] not in nobody]
     if not targets:
         return
 

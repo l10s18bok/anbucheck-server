@@ -78,6 +78,8 @@ class DeviceInfoOut(BaseModel):
     guardian_count: int = 0
     # 무료 체험·구독이 끝나지 않은 보호자 수 — 앱이 긴급·보고 버튼을 켤지 정한다.
     reachable_guardian_count: int = 0
+    # 지금 내 안부를 받을 사람이 없는가(services/no_receiver) — 안부 응답의 같은 이름 값과 같다.
+    no_receiver: bool = False
     is_also_subject: bool = False
     invite_code: str | None = None
     # Android FCM v2 실기기 시험 모드(시험 전용) — 앱이 알람 끔·one-off +5분을 적용한다.

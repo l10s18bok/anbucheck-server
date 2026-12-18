@@ -465,12 +465,13 @@ def test_replaces_the_plus_2h_notice_only_when_it_will_ask(monkeypatch):
         uid, _ = await start(db)
         assert await missed(uid) == 0
         await db.execute("UPDATE self_care SET status = 'paused' WHERE user_id = $1", uid)
-        assert await missed(uid) == 1
+        # 멈췄고 구독 중인 보호자도 없다 — 받을 사람이 없어 안내도 보내지 않는다(services/no_receiver)
+        assert await missed(uid) == 0
         await db.execute("UPDATE self_care SET status = 'active', last_proof_at = $2 WHERE user_id = $1", uid, CHECK)
         assert await missed(uid) == 1  # 앱으로는 확인됐지만 오늘 안부는 안 갔다
         await db.execute("UPDATE self_care SET last_proof_at = $2 WHERE user_id = $1", uid, D0)
         await db.execute("UPDATE subscriptions SET plan = 'expired' WHERE user_id = $1", uid)
-        # 구독이 끝나 안부 보내기가 멈췄다(지켜보는 보호자도 없음) — 받을 사람이 없어 안내도 보내지 않는다(send_gate)
+        # 구독이 끝나 나를 위한 안부가 멈췄다(지켜보는 보호자도 없음) — 받을 사람이 없어 안내도 보내지 않는다(no_receiver)
         assert await missed(uid) == 0
         await db.execute("UPDATE subscriptions SET plan = 'yearly' WHERE user_id = $1", uid)
         monkeypatch.setenv("SELF_CARE_ENABLED", "")

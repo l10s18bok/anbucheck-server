@@ -6,7 +6,7 @@ import asyncpg
 from database import get_db
 from middleware.auth import get_current_user
 from models.heartbeat import HeartbeatIn, HeartbeatOut
-from services import android_v2, push_service, send_gate
+from services import android_v2, no_receiver, push_service
 from services.heartbeat_service import process_heartbeat
 
 router = APIRouter(prefix="/api/v1", tags=["heartbeat"])
@@ -39,6 +39,7 @@ async def heartbeat(
             await android_v2.mark_capable(db, user["user_id"], body.device_id)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[heartbeat] v2 지원 표시 실패 device={body.device_id[:8]}: {e}")
-    # 중복 재전송(dedup) 응답에도 같은 값을 싣는다 — 빠지면 재시도한 요청만 "전달 완료"가 된다.
-    result["blocked"] = await send_gate.is_blocked(db, user["user_id"])
+    # 지금 이 안부를 받을 사람이 없는가 — 앱이 보이는 알림을 바꾼다(services/no_receiver).
+    # 중복 재전송(dedup) 응답에도 같은 값을 싣는다 — 빠지면 재시도한 요청만 다른 알림이 된다.
+    result["no_receiver"] = await no_receiver.has_no_receiver(db, user["user_id"])
     return HeartbeatOut(**result)
