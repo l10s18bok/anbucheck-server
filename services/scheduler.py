@@ -471,10 +471,11 @@ async def job_self_care() -> None:
 # ─────────────────────────────────────────────────────────────
 
 async def job_subscription_expire_check() -> None:
-    """만료 시각이 지난 구독을 expired로 바꾸고, 그날 알림 하나를 보낸다.
+    """만료 시각이 지난 구독을 expired로 바꾸고, **유료 구독**이 끝난 사람에게만 그날 알림 하나를 보낸다.
 
-    결제한 보호자 덕에 안부가 계속 전해지고 지켜보는 사람도, 나를 위한 안부도 없는 사람에게는 보내지 않고
-    (본인에게 달라지는 것이 없다), 그 밖에는 기존 "프리미엄 구독이 만료되었습니다"(no_receiver.notify_subscription_ended).
+    - 무료 체험이 끝난 날에는 보내지 않는다 — 7일·1일 전 알림(job_trial_ending_notice)이 이미 갔다.
+    - 유료 구독은 지켜보는 대상자가 있거나 나를 위한 안부를 쓰는 사람에게만 "프리미엄 구독이 만료되었습니다"
+      (no_receiver.notify_subscription_ended).
     """
     async with get_sched_pool().acquire() as db:
         expired = await db.fetch(
@@ -498,6 +499,8 @@ async def job_subscription_expire_check() -> None:
         # 모두 expired로 바꾼 **뒤에** 보낼지 정한다 — 같은 날 끝난 두 사람이 서로를 지켜볼 때 앞사람 판정이
         # 아직 안 바뀐 뒷사람 구독을 "살아 있음"으로 보지 않게.
         for row in expired:
+            if row["plan"] != "yearly":  # 무료 체험 끝 — 미리 알렸다
+                continue
             try:
                 await no_receiver.notify_subscription_ended(
                     db, row["user_id"], row["fcm_token"], row["locale"],
@@ -519,10 +522,12 @@ TRIAL_NOTICE_UNTIL_HOUR = 21  # 이 시각(포함)까지
 
 
 async def job_trial_ending_notice(now: datetime | None = None) -> int:
-    """무료 체험이 끝나면 **안부 보내기가 멈출 사람**에게만 7일 전·1일 전 알림. 보낸 건수를 돌려준다(테스트용).
+    """무료 체험이 끝나면 **잃는 것이 있는 사람**에게만 7일 전·1일 전 알림. 보낸 건수를 돌려준다(테스트용).
 
-    - 유료 구독에는 보내지 않는다 — 자동 갱신되는데 서버가 해지 여부를 모른다.
-    - 안전 코드가 없는 보호자, 결제한 보호자 덕에 안부가 계속 갈 사람은 받지 않는다(멈출 것이 없다).
+    - 잃는 것: 본인이 지켜보는 대상자의 알림, 또는 나를 위한 안부(no_receiver.LOSES_SOMETHING_SQL).
+      안부 보내기는 구독과 무관하게 계속되므로 대상자 역할만 하는 사람은 받지 않는다.
+    - 유료 구독에는 보내지 않는다 — 자동 갱신되는데 서버가 해지 여부를 모른다(끝난 날 한 번 알린다).
+    - 체험이 끝난 날에는 따로 알리지 않는다(job_subscription_expire_check).
     - 날짜는 사용자 기기 시간대로 센다(만료 날짜 − 오늘 = 7 또는 1). 보낸 만료 시각을 `notice_*_for`에 적어
       같은 체험에 두 번 보내지 않는다. 그 사이 사용자가 구독하면 plan이 바뀌어 빠진다.
     """
@@ -536,17 +541,14 @@ async def job_trial_ending_notice(now: datetime | None = None) -> int:
             """SELECT s.user_id, s.expires_at, s.notice_7d_for, s.notice_1d_for,
                       d.fcm_token, d.locale, d.timezone
                  FROM subscriptions s
-                 JOIN users u ON u.id = s.user_id AND u.role = 'guardian' AND u.invite_code IS NOT NULL
+                 JOIN users u ON u.id = s.user_id AND u.role = 'guardian'
                  JOIN LATERAL (SELECT fcm_token, locale, timezone FROM devices
                                 WHERE user_id = s.user_id ORDER BY updated_at DESC LIMIT 1) d ON TRUE
                 WHERE s.plan = 'free_trial'
                   AND s.expires_at > $1::timestamptz
                   AND s.expires_at < $1::timestamptz + INTERVAL '9 days'
                   AND d.fcm_token IS NOT NULL AND d.fcm_token <> ''
-                  AND NOT EXISTS (SELECT 1 FROM guardians g
-                                    JOIN subscriptions gs ON gs.user_id = g.guardian_user_id
-                                   WHERE g.subject_user_id = s.user_id
-                                     AND gs.plan <> 'expired' AND gs.expires_at > $1::timestamptz)""",
+                  AND """ + no_receiver.LOSES_SOMETHING_SQL,
             now,
         )
         for r in rows:

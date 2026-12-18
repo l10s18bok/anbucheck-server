@@ -53,30 +53,27 @@ async def has_no_receiver(db: asyncpg.Connection, user_id: int) -> bool:
     return bool(await no_receiver_user_ids(db, [user_id]))
 
 
+# 구독이 끝나면 잃는 것이 있는 사람 — 본인이 지켜보는 대상자가 있거나, 나를 위한 안부를 쓴다(잠시 멈춤 포함).
+# 체험 7일·1일 전 알림과 유료 구독 만료 당일 알림이 같은 기준을 쓴다(최종보고 §7, 2026-12-18).
+LOSES_SOMETHING_SQL = """(EXISTS (SELECT 1 FROM guardians w WHERE w.guardian_user_id = u.id)
+                         OR EXISTS (SELECT 1 FROM self_care sc WHERE sc.user_id = u.id))"""
+
+
 async def notify_subscription_ended(
     db: asyncpg.Connection, user_id: int, fcm_token: str | None, locale: str | None,
 ) -> str:
-    """구독(무료 체험 포함)이 끝난 날의 알림 — 보낸 종류를 돌려준다.
+    """**유료** 구독이 끝난 날의 알림 — 보낸 종류를 돌려준다.
 
-    - 안전 코드가 있고, 결제한 보호자 덕에 안부가 계속 전해지며, 본인이 지켜보는 사람도 없고, 나를 위한 안부도
-      쓰지 않는다 → 보내지 않는다(본인에게 달라지는 것이 없다). 앱이 대시보드 만료 카드를 감추는 조건
-      (`coveredByPayingGuardian`)과 같다.
-    - 그 밖 → 기존 "프리미엄 구독이 만료되었습니다."
+    무료 체험이 끝난 날에는 부르지 않는다 — 7일·1일 전 알림이 이미 갔다(scheduler.job_subscription_expire_check).
+    유료 구독에는 미리 알리는 알림이 없어서 이날 한 번만 알린다. 구독이 끝나면 보호자 알림(SOS 포함)과 나를 위한
+    안부가 함께 멈추므로, 그 둘 중 하나라도 잃는 사람(`LOSES_SOMETHING_SQL`)에게만 보낸다. 그 밖 → "skip".
     """
     from services import push_service
 
     if not fcm_token:
         return "no_token"
-    covered = await db.fetchval(
-        f"""SELECT u.invite_code IS NOT NULL
-                   AND EXISTS (SELECT 1 FROM guardians g JOIN subscriptions s ON s.user_id = g.guardian_user_id
-                                WHERE g.subject_user_id = u.id AND {_ACTIVE})
-                   AND NOT EXISTS (SELECT 1 FROM guardians w WHERE w.guardian_user_id = u.id)
-                   AND NOT EXISTS (SELECT 1 FROM self_care sc WHERE sc.user_id = u.id)
-              FROM users u WHERE u.id = $1""",
-        user_id,
-    )
-    if covered:
+    loses = await db.fetchval(f"SELECT {LOSES_SOMETHING_SQL} FROM users u WHERE u.id = $1", user_id)
+    if not loses:
         return "skip"
     await push_service.push_subscription_expired(fcm_token, locale=locale or "ko_KR")
     return "expired"

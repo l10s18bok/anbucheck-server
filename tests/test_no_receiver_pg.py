@@ -183,39 +183,54 @@ def test_triggers_still_go_to_no_receiver(monkeypatch):
 
 # ─────────────────────────── 만료 당일 ───────────────────────────
 
-def test_expiry_day_skips_only_people_with_nothing_to_lose(sent):
+def test_expiry_day_only_paid_people_who_lose_something(sent):
+    """체험이 끝난 날은 아무에게도, 유료 구독이 끝난 날은 지켜보는 대상자·나를 위한 안부가 있는 사람에게만."""
     from services import scheduler
 
     async def body(database):
         async with database.get_pool().acquire() as db:
-            trial_alone = await person(db, plan="free_trial", days=-1)
-            paid_alone = await person(db, plan="yearly", days=-1)
-            covered = await person(db, plan="free_trial", days=-1)  # 자녀가 결제 — 본인은 아무도 안 지켜봄
-            await watch(db, await person(db, plan="yearly", days=300, invite=False), covered)
-            covered_self_care = await person(db, plan="free_trial", days=-1)  # 자녀가 결제 + 나를 위한 안부 이용
-            await watch(db, await person(db, plan="yearly", days=300, invite=False), covered_self_care)
-            await self_care(db, covered_self_care)
-            covered_watching = await person(db, plan="free_trial", days=-1)  # 자녀가 결제 + 본인도 누군가를 지켜봄
-            await watch(db, await person(db, plan="yearly", days=300, invite=False), covered_watching)
-            await watch(db, covered_watching, await person(db, role="subject", plan=None))
-            guardian_only = await person(db, plan="free_trial", days=-1, invite=False)
+            # 무료 체험이 끝남 — 누구에게도 보내지 않는다(7일·1일 전에 알렸다)
+            trial_watching = await person(db, plan="free_trial", days=-1, invite=False)
+            await watch(db, trial_watching, await person(db, role="subject", plan=None))
+            trial_self_care = await person(db, plan="free_trial", days=-1)
+            await self_care(db, trial_self_care)
+            # 유료 구독이 끝남
+            paid_watching = await person(db, plan="yearly", days=-1, invite=False)
+            await watch(db, paid_watching, await person(db, role="subject", plan=None))
+            paid_self_care = await person(db, plan="yearly", days=-1)
+            await self_care(db, paid_self_care, status="paused")  # 잠시 멈춘 사람도 잃는다
+            paid_alone = await person(db, plan="yearly", days=-1)  # 안전 코드만 — 안부는 계속 간다
+            paid_nothing = await person(db, plan="yearly", days=-1, invite=False)
             tokens = {u: await db.fetchval("SELECT fcm_token FROM devices WHERE user_id = $1", u)
-                      for u in (trial_alone, paid_alone, covered, covered_self_care, covered_watching, guardian_only)}
+                      for u in (trial_watching, trial_self_care, paid_watching, paid_self_care,
+                                paid_alone, paid_nothing)}
         await scheduler.job_subscription_expire_check()
         got = {t: body for t, body, _ in sent}
         expired = KO["push_subscription_expired_body"]
-        assert tokens[covered] not in got
-        for u in (trial_alone, paid_alone, covered_self_care, covered_watching, guardian_only):
-            assert got[tokens[u]] == expired
+        assert got == {tokens[paid_watching]: expired, tokens[paid_self_care]: expired}
         assert {t for _, _, t in sent} == {"subscription_expired"}
         async with database.get_pool().acquire() as db:
             assert await db.fetchval("SELECT count(*) FROM subscriptions WHERE plan = 'expired'") == 6
     run(body)
 
 
+def test_store_expired_notice_uses_same_rule(sent):
+    """스토어가 알린 유료 구독 만료도 같은 기준(잃는 것이 있는 사람에게만)."""
+    async def body(database):
+        async with database.get_pool().acquire() as db:
+            watching = await person(db, plan="expired", days=-1, invite=False)
+            await watch(db, watching, await person(db, role="subject", plan=None))
+            alone = await person(db, plan="expired", days=-1)
+            token = await db.fetchval("SELECT fcm_token FROM devices WHERE user_id = $1", watching)
+            assert await no_receiver.notify_subscription_ended(db, watching, token, "ko_KR") == "expired"
+            assert await no_receiver.notify_subscription_ended(db, alone, "t", "ko_KR") == "skip"
+        assert [(t, b) for t, b, _ in sent] == [(token, KO["push_subscription_expired_body"])]
+    run(body)
+
+
 # ─────────────────────────── 7일·1일 전 ───────────────────────────
 
-def test_trial_ending_notice_once_and_only_for_people_who_would_stop(sent):
+def test_trial_ending_notice_once_and_only_for_people_who_lose_something(sent):
     from services import scheduler
     seoul = ZoneInfo("Asia/Seoul")
     now = datetime(2026, 12, 18, 12, 0, tzinfo=seoul).astimezone(UTC)
@@ -228,15 +243,18 @@ def test_trial_ending_notice_once_and_only_for_people_who_would_stop(sent):
 
     async def body(database):
         async with database.get_pool().acquire() as db:
-            seven = await trial(db, 7)
-            one = await trial(db, 1)
+            seven = await trial(db, 7, invite=False)  # 순수 보호자 — 지켜보는 대상자가 있다
+            await watch(db, seven, await person(db, role="subject", plan=None))
+            one = await trial(db, 1)  # 나를 위한 안부 이용
+            await self_care(db, one)
             three = await trial(db, 3)
+            await self_care(db, three)
             yearly = await trial(db, 7, plan="yearly")
-            no_code = await trial(db, 7, invite=False)
-            covered = await trial(db, 1)
-            await watch(db, await person(db, plan="yearly", days=300, invite=False), covered)
+            await self_care(db, yearly)
+            code_only = await trial(db, 7)  # 안전 코드만 — 안부 보내기는 계속된다
+            nothing = await trial(db, 1, invite=False)  # 아무도 지켜보지 않는 보호자
             tokens = {u: await db.fetchval("SELECT fcm_token FROM devices WHERE user_id = $1", u)
-                      for u in (seven, one, three, yearly, no_code, covered)}
+                      for u in (seven, one, three, yearly, code_only, nothing)}
         # 한밤중(서울 03시)에는 보내지 않는다
         assert await scheduler.job_trial_ending_notice(datetime(2026, 12, 18, 3, 0, tzinfo=seoul).astimezone(UTC)) == 0
         assert await scheduler.job_trial_ending_notice(now) == 2
@@ -255,3 +273,4 @@ def test_messages_exist_in_every_language():
             assert messages.get(k), (locale, k)
             assert "{" not in messages[k], (locale, k)
         assert "push_send_paused_trial_body" not in messages, locale
+        assert "멈" not in messages[keys[0]] + messages[keys[1]], locale  # "안부 보내기가 멈춘다"는 이제 거짓

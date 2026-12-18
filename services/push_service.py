@@ -693,7 +693,8 @@ async def push_subscription_expired(fcm_token: str, locale: str = "ko_KR") -> bo
 
 
 async def push_trial_ending(fcm_token: str, locale: str = "ko_KR", *, days_left: int) -> bool:
-    """무료 체험이 끝나기 7일·1일 전 — 끝나면 안부 보내기가 멈출 사람에게만(scheduler.job_trial_ending_notice).
+    """무료 체험이 끝나기 7일·1일 전 — 지켜보는 대상자가 있거나 나를 위한 안부를 쓰는 사람에게만
+    (scheduler.job_trial_ending_notice). 체험이 끝난 날에는 따로 알리지 않는다.
 
     유료 구독에는 보내지 않는다 — 자동 갱신되는데 서버가 해지 여부를 저장하지 않아 거짓 안내가 된다.
     """
