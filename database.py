@@ -430,6 +430,11 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     # 만료 시각을 적어 두어 같은 체험에 두 번 보내지 않고, 만료 시각이 바뀌면(재가입 등) 다시 보낼 수 있다.
     await conn.execute("ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS notice_7d_for TIMESTAMPTZ")
     await conn.execute("ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS notice_1d_for TIMESTAMPTZ")
+    # 이 기기가 "안부 보내기 멈춤"(blocked=true) 응답을 받았는가(services/send_gate, 2026-12-18). 받은 기기에만 정시·v2
+    # 푸시를 끊는다 — 아직 못 받은 기기에는 한 번 더 보내 앱이 멈춤을 알고 예약(iOS 미전송 예약 포함)을 지우게 한다.
+    await conn.execute(
+        "ALTER TABLE devices ADD COLUMN IF NOT EXISTS send_blocked_ack BOOLEAN NOT NULL DEFAULT FALSE"
+    )
 
     await conn.execute("""
 CREATE TABLE IF NOT EXISTS alerts (

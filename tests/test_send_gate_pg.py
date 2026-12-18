@@ -88,6 +88,14 @@ def test_heartbeat_is_kept_and_answer_says_blocked():
         async with database.get_pool().acquire() as db:
             assert await db.fetchval("SELECT count(*) FROM heartbeat_logs WHERE device_id = $1", device_id) == 1
             assert await db.fetchval("SELECT last_seen FROM devices WHERE user_id = $1", uid) > datetime.now(UTC) - timedelta(minutes=1)
+            # 기기마다 멈춤 응답을 받았다고 적는다(정시·v2를 끊는 기준) — 풀린 사람은 false
+            assert await db.fetchval("SELECT send_blocked_ack FROM devices WHERE user_id = $1", uid) is True
+            assert await db.fetchval("SELECT send_blocked_ack FROM devices WHERE user_id = $1", ok) is False
+            await db.execute("UPDATE subscriptions SET plan = 'yearly', expires_at = NOW() + interval '9 days' WHERE user_id = $1", uid)
+        status, back = await call("POST", "/api/v1/heartbeat", token, {**beat, "scheduled_key": key + "x"})
+        assert status == 200 and back["blocked"] is False
+        async with database.get_pool().acquire() as db:
+            assert await db.fetchval("SELECT send_blocked_ack FROM devices WHERE user_id = $1", uid) is False
     run(body)
 
 
@@ -179,6 +187,16 @@ def test_trigger_pushes_skip_blocked_and_come_back_after_paying(monkeypatch, job
             # 본인은 끝났지만 지켜보는 보호자가 결제 중 — 막히지 않는다
             covered = await person(db, plan="expired", days=-1, **kw)
             await watch(db, await person(db, plan="yearly", days=300, invite=False), covered)
+        # 멈춤 응답을 아직 못 받은 기기에는 한 번 더 간다 — 앱이 멈춤을 알고 예약(iOS 미전송 예약)을 지우게
+        await run_job()
+        assert sorted(pushed) == sorted(
+            [await _token(database, going), await _token(database, covered), await _token(database, stopped)])
+        # 그 푸시로 앱이 안부를 보내 blocked=true를 받았다 → 다음 날부터는 보내지 않는다
+        async with database.get_pool().acquire() as db:
+            device_id = await db.fetchval("SELECT device_id FROM devices WHERE user_id = $1", stopped)
+            await send_gate.record_ack(db, stopped, device_id, True)
+            await db.execute("UPDATE devices SET ios_trigger_slot = NULL, android_v2_trigger_slot = NULL")
+        pushed.clear()
         await run_job()
         assert sorted(pushed) == sorted([await _token(database, going), await _token(database, covered)])
         pushed.clear()

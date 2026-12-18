@@ -716,7 +716,7 @@ def _on_job_skipped(event) -> None:
 # 푸시 전용 잡 공통 — 선점한 대상에게 동시 발송하고 FCM이 수락하지 않은 건만 선점 해제
 # ─────────────────────────────────────────────────────────────
 
-async def _drop_blocked(db: asyncpg.Connection, targets):
+async def _drop_blocked(db: asyncpg.Connection, targets, *, once_more: bool = False):
     """선점한 대상에서 **안부 보내기가 멈춘 사람**(services/send_gate)을 뺀다.
 
     구독이 끝나면 대상자에게 가는 안부 계열 푸시(iOS 정시·Android v2·+60분·+2시간)를 모두 멈춘다(2026-12-18 사용자 결정 —
@@ -724,11 +724,23 @@ async def _drop_blocked(db: asyncpg.Connection, targets):
     뺀 행은 선점을 풀지 않는다 — 다음 tick에 다시 잡히지 않고 그날 슬롯을 쓴 것으로 끝난다.
     다시 구독하면(본인 또는 지켜보는 보호자) 다음 예약시각부터 이 필터를 그냥 통과해 자연히 다시 보낸다 —
     그 푸시를 받은 앱이 안부를 보내고 `blocked: false`를 받아 알람·워커·미전송 예약을 되살린다.
+
+    [once_more] (정시·v2 트리거): 멈춤 응답을 **아직 받지 못한 기기**에는 한 번 더 보낸다(`devices.send_blocked_ack`).
+    iPhone은 이 응답이 와야 미리 깔린 미전송 예약(최대 7일치)을 지운다 — 결제하던 보호자의 구독이 끝나 멈춘 사람,
+    만료 당일 폰이 꺼져 있던 사람은 만료 알림을 받지 못하므로 이 한 번이 유일한 기회다. 그날 iPhone에는 조용한 안내
+    하나가 뜬다(확장은 알림을 숨길 수 없다). 응답을 받은 다음 날부터는 보내지 않는다.
     """
     if not targets:
         return targets
     blocked = await send_gate.blocked_user_ids(db, [t["user_id"] for t in targets])
-    return [t for t in targets if t["user_id"] not in blocked] if blocked else targets
+    if not blocked:
+        return targets
+    stopped = [t for t in targets if t["user_id"] in blocked]
+    if once_more:
+        acked = await send_gate.acked_device_pks(db, [t["dev_pk"] for t in stopped])
+        stopped = [t for t in stopped if t["dev_pk"] in acked]
+    drop = {t["dev_pk"] for t in stopped}
+    return [t for t in targets if t["dev_pk"] not in drop]
 
 
 async def _send_claimed_pushes(targets, *, slot_column: str, push_fn) -> int:
@@ -836,7 +848,7 @@ async def job_ios_heartbeat_trigger() -> None:
             need_fcm_token=True,
             need_push_heartbeat=True,
         )
-        targets = await _drop_blocked(db, targets)
+        targets = await _drop_blocked(db, targets, once_more=True)
     if not targets:
         return
 
@@ -1002,7 +1014,7 @@ async def job_android_v2_trigger() -> None:
             # 시험 모드 기기, 또는 전체 확대 스위치(ANDROID_V2_ALL_DEVICES) + v2 지원 앱. 자동 제외 기기는 빠진다.
             android_v2_targets=True,
         )
-        targets = await _drop_blocked(db, targets)
+        targets = await _drop_blocked(db, targets, once_more=True)
     if not targets:
         return
 

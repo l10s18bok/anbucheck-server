@@ -41,4 +41,9 @@ async def heartbeat(
             logger.warning(f"[heartbeat] v2 지원 표시 실패 device={body.device_id[:8]}: {e}")
     # 중복 재전송(dedup) 응답에도 같은 값을 싣는다 — 빠지면 재시도한 요청만 "전달 완료"가 된다.
     result["blocked"] = await send_gate.is_blocked(db, user["user_id"])
+    # 이 기기가 멈춤 응답을 받았다는 표시 — 받은 기기부터 정시·v2 푸시를 끊는다(scheduler._drop_blocked).
+    try:
+        await send_gate.record_ack(db, user["user_id"], body.device_id, result["blocked"])
+    except Exception as e:  # noqa: BLE001 — 표시 실패가 안부 응답을 막으면 안 된다
+        logger.warning(f"[heartbeat] 멈춤 표시 실패 device={body.device_id[:8]}: {e}")
     return HeartbeatOut(**result)
