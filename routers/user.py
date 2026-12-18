@@ -47,6 +47,18 @@ async def register(body: UserRegisterIn, request: Request, db: asyncpg.Connectio
         from fastapi import HTTPException, status
         raise HTTPException(status_code=400, detail="role은 'subject' 또는 'guardian'이어야 합니다")
 
+    # 새로 대상자(옛 S 모드)로 가입하는 길은 없앴다(2026-12-18, 최종보고 §1-8). 새 앱은 모두 보호자로 가입하고
+    # 안전 코드는 설정 [내 안전 코드 생성]으로 만든다. 막는 것은 **처음 보는 기기**뿐이다 — 이미 대상자로 가입한
+    # 기기의 재설치(FirstRunEntry → mode=subject)와 401 복구(api_connect.dart)는 같은 device_id로 role=subject를
+    # 다시 보내므로 그대로 통과시켜야 한다(막으면 앱이 로그인 정보를 지워 옛 대상자의 안부가 멈춘다).
+    # 옛 앱(모드 선택 화면이 있는 버전)은 이 거부를 "서버에 연결할 수 없습니다"로 보여 준다 — 새 버전이 스토어에
+    # 나온 뒤에 배포한다.
+    if body.role == "subject":
+        known = await db.fetchval("SELECT 1 FROM devices WHERE device_id = $1", body.device.device_id)
+        if not known:
+            from fastapi import HTTPException
+            raise HTTPException(status_code=403, detail="새로 대상자로 가입할 수 없습니다. 보호자로 가입해 주세요.")
+
     result = await register_user(db, body.role, body.device.model_dump(), share_steps=body.share_steps)
 
     sub = None
