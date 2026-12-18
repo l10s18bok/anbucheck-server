@@ -73,20 +73,3 @@ async def notify_subscription_ended(
             return "skip"
     await push_service.push_subscription_expired(fcm_token, locale=locale)
     return "expired"
-
-
-async def record_ack(db: asyncpg.Connection, user_id: int, device_id: str, blocked: bool) -> None:
-    """이 기기가 받은 안부 응답의 `blocked`를 적는다 — 바뀔 때만 쓴다(안부마다 UPDATE 하지 않게)."""
-    await db.execute(
-        "UPDATE devices SET send_blocked_ack = $3 WHERE user_id = $1 AND device_id = $2 AND send_blocked_ack <> $3",
-        user_id, device_id, blocked,
-    )
-
-
-async def acked_device_pks(db: asyncpg.Connection, dev_pks: list[int]) -> set[int]:
-    """멈춤 응답을 이미 받은 기기 pk."""
-    if not dev_pks:
-        return set()
-    rows = await db.fetch(
-        "SELECT id FROM devices WHERE id = ANY($1::int[]) AND send_blocked_ack", dev_pks)
-    return {r["id"] for r in rows}
