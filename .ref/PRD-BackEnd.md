@@ -623,8 +623,11 @@ Response: 200 OK
   "server_time": "2026-03-18T14:32:01+09:00",
   "heartbeat_hour": 18,
   "heartbeat_minute": 0,
-  "android_v2_active": null
+  "android_v2_active": null,
+  "blocked": false
 }
+// blocked: 구독이 끝나 이 사람의 안부 보내기가 멈췄는가(2026-12-18, services/send_gate.py — 아래 「구독이 끝나면 안부 보내기가 멈춘다」).
+//          중복 재전송(dedup) 응답에도 싣는다. 앱은 true여도 **전송 성공으로 다루고** 보이는 알림만 멈춤 안내로 바꾼다.
 // android_v2_active: 2026-12-05부터 계산하지 않는다(항상 null). 예전에는 서버가 이 기기를 FCM v2 대상으로 보는지 실었다 —
 //                    1.3.8+74부터 어떤 앱도 읽지 않아 안부마다 조회 1회 낭비였다. 필드는 응답 모양 유지를 위해 남긴다.
 ```
@@ -645,6 +648,13 @@ Response: 200 OK
 - **v2 REST 발송은 토큰·연결을 재사용한다**(`push_service._v2_session` — `AuthorizedSession` + 스레드 수만큼의 연결 풀). firebase-admin의 `get_access_token()`은 부를 때마다 토큰을 새로 받으므로 건마다 부르지 말 것.
 - **기기별 자동 제외(③)**: 그날 v2를 보낸 뒤(`android_v2_trigger_slot`이 오늘 자정 이후 ~ 지금) 도착한 **새 당일 자동 안부**가 `v2_received=false`면 `devices.android_v2_miss_streak` +1, `true`면 0. **3회면 `android_v2_excluded = true`** → 발송 대상에서 빠진다(앱 동작은 그대로 — 정각 알람·워커). ⚠️ 2026-11-30부터 **첫 실패부터 7일(`V2_EXCLUDE_DAYS`) 안의 실패만** 센다(`android_v2_miss_since` = 이번 횟수의 첫 실패 시각, 7일이 지나면 1부터 다시 — 구제 방식에서는 대부분의 날 관찰이 없어 띄엄띄엄 실패가 쌓였다). `v2_received`가 없으면(구버전·iOS) 판정하지 않는다. 해제: **자동 제외는 7일 뒤 자동으로 풀린다**(`android_v2_excluded_at`, 매일 04:00 정리 잡의 `expire_exclusions` — 다시 3회면 다시 제외), FCM 토큰 변경(`PUT /devices/fcm-token`, 재설치), `POST /admin/android-v2-exclude`(손으로 건 제외는 `excluded_at`이 NULL이라 만료되지 않는다), 전체 즉시 해제 `POST /admin/android-v2-exclude-reset-all`(푸시 없음).
 - `GET /devices/me`의 `android_v2_active`도 2026-12-05부터 항상 null이다. `android_v2_test`는 설치된 1.3.7+72·1.3.8+73이 읽으므로 그 빌드가 사라질 때까지 함께 둔다.
+
+#### 구독이 끝나면 안부 보내기가 멈춘다 (`services/send_gate.py`, 2026-12-18 — 앱 저장소 최종보고 §1-9·§7)
+
+- **멈춤 조건**: 안전 코드가 있는 보호자(G+S)인데 **본인 구독도, 나를 지켜보는 보호자 누구의 구독도** 살아 있지 않다(plan≠expired AND expires_at>NOW — `_get_active_guardians`와 같은 정의). 한 명이라도 구독 중이면 멈추지 않는다. 옛 순수 대상자(role=subject)는 구독을 살 수 없어 멈춤으로 보지 않는다.
+- **안부는 그대로 받아 기록한다**(`heartbeat_logs`·`last_seen`). 기록을 멈추면 정시·+10분·+60분·+2시간 푸시가 매일 나가고, 다시 구독한 날 "며칠째 소식 없음" 거짓 경고가 생긴다. 보호자 푸시·셀프케어는 원래 구독 조건으로 이미 멈춰 있다.
+- **멈춘 사람에게 달라지는 것**: 응답 `blocked=true`, +60분(`job_early_safety_net` — 공용 선점 SQL은 그대로 두고 선점 뒤에 거른다, 뺀 행은 선점을 풀지 않는다)·+2시간(`_process_missed_heartbeat`) 본인 미전송 안내를 보내지 않는다. iOS 정시 트리거·Android v2 구제는 그대로 보낸다(앱이 안부를 계속 보내 기록이 이어지게).
+- **만료 당일 알림**은 §6.2, **무료 체험 7일·1일 전 알림**은 §6.2.1.
 
 #### 기기 시간대 동기화 (`services/timezone_sync.py`, 2026-09-25)
 
@@ -2144,13 +2154,31 @@ Nms`, 기기별로는 `send_push`가 `subject_safety_net (토큰 앞 10자)`를 
      AND s.expires_at < NOW()
 
 2. 조회된 각 보호자:
-   a. subscriptions.plan = 'expired'로 변경
-   b. 보호자 기기에 일반 Push 발송 ("무료 체험이 종료되었습니다")
+   a. subscriptions.plan = 'expired'로 변경 (모두 바꾼 **뒤에** b — 같은 날 끝난 두 사람이 서로를 지켜보는 경우)
+   b. 알림 하나 — send_gate.notify_subscription_ended (체험인지는 a 전에 읽은 plan)
+      · 안부 보내기가 멈춘 사람 → "무료 체험이(구독이) 끝나 안부 보내기가 멈췄습니다. 구독하면 다시 시작됩니다."
+        (push_send_paused_trial_body / _subscription_body, type=subscription_expired)
+      · 안전 코드가 있고 결제한 보호자 덕에 안부가 계속 가며, 본인이 지켜보는 사람도 없음 → 보내지 않음
+      · 그 밖(보호자 역할만, 또는 지켜보는 사람이 있음) → 기존 "프리미엄 구독이 만료되었습니다."
+   스토어가 알려 온 유료 구독 만료(iap_notification_service)도 같은 함수를 쓴다.
 
 3. 구독 만료 시 동작:
-   - 대상자 heartbeat는 계속 정상 수신 (대상자 앱에 영향 없음)
+   - 안부는 계속 받아 기록한다. 본인·지켜보는 보호자 모두 구독이 없으면 안부 보내기가 멈춘다(§4.6 「구독이 끝나면」)
    - 해당 보호자에게 경고 알림 발송 중단
    - 보호자 대시보드는 정상 접근 가능 (대상자 목록·상태 조회 가능, 상단에 구독 만료 안내 배너 표시)
+```
+
+### 6.2.1 무료 체험 끝나기 7일·1일 전 알림 (`job_trial_ending_notice`, 2026-12-18)
+```
+실행 주기: 매시 정각 50초 (LOCK_TRIAL_NOTICE=10)
+
+대상: plan='free_trial' · 안전 코드가 있는 보호자 · 지켜보는 보호자 중 구독 중인 사람이 없음
+     (= 체험이 끝나면 안부 보내기가 멈출 사람만. 보호자 역할만 하는 사람·유료 구독은 받지 않는다 —
+      유료는 자동 갱신되는데 서버가 해지 여부를 저장하지 않아 거짓 안내가 된다)
+날짜: 사용자 기기 시간대로 (만료 날짜 − 오늘) = 7 → push_trial_ending_7d_body, = 1 → _1d_body
+시각: 사용자 시간대 10시~21시에만. 놓치면 그날은 보내지 않는다
+중복: subscriptions.notice_7d_for / notice_1d_for 에 보낸 만료 시각을 먼저 적고 보낸다(같은 체험에 한 번)
+type: trial_ending (앱은 구독 화면으로 연다). iOS 확장 허용목록에 넣지 않는다(구독 계열)
 ```
 
 

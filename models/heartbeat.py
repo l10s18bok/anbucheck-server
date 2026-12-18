@@ -58,3 +58,6 @@ class HeartbeatOut(BaseModel):
     # (1.3.8+74 이전 시험 빌드가 알람 미루기에 썼다), 이제 어떤 앱도 읽지 않아 안부마다 조회 1회 낭비였다.
     # 필드는 응답 모양을 바꾸지 않으려고 남긴다. 진단은 관리자 엔드포인트(services/android_v2.is_active_for).
     android_v2_active: Optional[bool] = None
+    # 구독이 끝나 안부 보내기가 멈췄는가(services/send_gate). 안부는 그대로 받아 기록했고, 앱은 이 값이 true면
+    # "전달 완료" 대신 멈춤 안내를 띄운다 — **전송 성공으로 다룬다**(재시도·미전송 알림을 띄우지 않는다).
+    blocked: bool = False

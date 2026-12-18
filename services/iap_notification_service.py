@@ -426,7 +426,7 @@ async def _push_subscription_notice_to_guardian(
     """
     try:
         row = await db.fetchrow(
-            """SELECT d.fcm_token, d.locale
+            """SELECT s.user_id, d.fcm_token, d.locale
                FROM subscriptions s
                JOIN devices d ON d.user_id = s.user_id
                WHERE s.receipt_data = $1 AND s.platform = $2
@@ -445,7 +445,10 @@ async def _push_subscription_notice_to_guardian(
         locale = row["locale"] or "ko_KR"
 
         if notice_type == "expired":
-            await push_service.push_subscription_expired(fcm_token, locale=locale)
+            # 받는 사람에 따라 문구를 고른다(안부 보내기가 멈춘 사람에게는 멈춤 안내) — 스케줄러 만료 처리와 같은 함수.
+            # 스토어가 알려 온 만료는 유료 구독이다.
+            from services.send_gate import notify_subscription_ended
+            await notify_subscription_ended(db, row["user_id"], fcm_token, locale, was_trial=False)
         elif notice_type == "grace_period":
             await push_service.push_subscription_grace_period(fcm_token, locale=locale)
         else:

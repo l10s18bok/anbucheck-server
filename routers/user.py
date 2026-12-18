@@ -156,6 +156,9 @@ async def disable_subject(
                     g.get("alias"),
                 ),
                 data={"type": "subject_withdrawn", "invite_code": invite_code},
+                # `anbu_subject_`로 시작하지 않는 태그 — 앱의 트레이 정리(보호자 알림을 눌러 알림 목록으로
+                # 들어갈 때)가 이 접두사를 지우는데, 연결 해제 알림은 알림 목록에 없어 보호자가 지울 때까지 남아야 한다.
+                notification_tag=f"anbu_withdrawn_{invite_code}",
             )
             for g in guardians
         ]
@@ -298,6 +301,9 @@ async def delete_me(
                         g.get("alias"),
                     ),
                     data={"type": "subject_withdrawn", "invite_code": invite_code},
+                # `anbu_subject_`로 시작하지 않는 태그 — 앱의 트레이 정리(보호자 알림을 눌러 알림 목록으로
+                # 들어갈 때)가 이 접두사를 지우는데, 연결 해제 알림은 알림 목록에 없어 보호자가 지울 때까지 남아야 한다.
+                notification_tag=f"anbu_withdrawn_{invite_code}",
                 )
                 for g in guardians
             ]

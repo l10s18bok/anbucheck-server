@@ -52,6 +52,7 @@ LOCK_IOS_HB_TRIGGER = 6      # iOS 예약시각 heartbeat 트리거 푸시
 LOCK_EARLY_SAFETY_NET = 7    # Android 예약시각 +60m 조기 미전송 알림
 LOCK_ANDROID_V2_TRIGGER = 8  # Android FCM v2 구제 트리거(예약시각 +10m, 미전송 기기만)
 LOCK_SELF_CARE = 9           # 셀프케어 날짜 세기와 매일 묻는 알림(예약시각 +2h)
+LOCK_TRIAL_NOTICE = 10       # 무료 체험 끝나기 7일·1일 전 알림(매시)
 
 # 스케줄러 락 단계(커넥션 획득 + pg_try_advisory_lock)의 시간 상한(초).
 # 락 쿼리는 가장 가벼운 쿼리라 정상이면 수 ms다. 이 상한을 넘으면 DB(또는 그 사이 내부망)가
@@ -425,6 +426,10 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 """)
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions (user_id)")
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_subscriptions_expires ON subscriptions (expires_at)")
+    # 무료 체험 끝나기 7일·1일 전 알림을 **어느 만료 시각에 대해** 보냈는가(scheduler.job_trial_ending_notice).
+    # 만료 시각을 적어 두어 같은 체험에 두 번 보내지 않고, 만료 시각이 바뀌면(재가입 등) 다시 보낼 수 있다.
+    await conn.execute("ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS notice_7d_for TIMESTAMPTZ")
+    await conn.execute("ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS notice_1d_for TIMESTAMPTZ")
 
     await conn.execute("""
 CREATE TABLE IF NOT EXISTS alerts (

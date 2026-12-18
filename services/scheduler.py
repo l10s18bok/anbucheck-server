@@ -41,11 +41,12 @@ from database import (
     LOCK_EARLY_SAFETY_NET,
     LOCK_ANDROID_V2_TRIGGER,
     LOCK_SELF_CARE,
+    LOCK_TRIAL_NOTICE,
 )
 from i18n.messages import get_message
 from services.alert_service import get_guardian_settings, should_send, should_push
 from services.heartbeat_service import _save_notification_event, _get_active_guardians, _get_invite_code, _push_to_guardians
-from services import db_outage, self_care_daily
+from services import db_outage, self_care_daily, send_gate
 from services.self_care_crypto import is_enabled as self_care_enabled
 from services.self_care_location import forget_old_locations
 from services.schedule_claim import (
@@ -254,9 +255,11 @@ async def _process_missed_heartbeat(db: asyncpg.Connection, row: dict) -> None:
     #    스케줄러가 미수신일마다 하루 1회 발화하므로, 사용자가 무시하면 다음 날 같은
     #    시각에 재발송되어 기존 일일 로컬 안전망 알림의 "무시 시 반복"을 그대로 대체한다.
     #    셀프케어 사용자에게는 같은 시각에 '나를 위한 안부'의 묻는 알림이 가므로 이것은 보내지 않는다.
+    #    구독이 끝나 안부 보내기가 멈춘 사람에게도 보내지 않는다 — 보내 봐야 받을 사람이 없다(services/send_gate).
+    #    그 사람은 아래 보호자 조회도 비어 여기서 끝난다.
     if row.get("platform") == "android" and row.get("fcm_token") and not await self_care_daily.will_ask(
         db, user_id, now=datetime.now(timezone.utc), local_midnight=row.get("local_midnight") or datetime.now(timezone.utc),
-    ):
+    ) and not await send_gate.is_blocked(db, user_id):
         from services.push_service import push_subject_safety_net
         await push_subject_safety_net(row["fcm_token"], row.get("locale") or "ko_KR")
 
@@ -468,30 +471,121 @@ async def job_self_care() -> None:
 # ─────────────────────────────────────────────────────────────
 
 async def job_subscription_expire_check() -> None:
+    """만료 시각이 지난 구독을 expired로 바꾸고, 그날 알림 하나를 보낸다.
+
+    문구는 받는 사람에 따라 다르다(send_gate.notify_subscription_ended) — 안부 보내기가 멈춘 사람에게는
+    "…안부 보내기가 멈췄습니다", 결제한 보호자 덕에 안부가 계속 가고 지켜보는 사람도 없는 사람에게는 보내지 않고,
+    그 밖에는 기존 "프리미엄 구독이 만료되었습니다". ⚠️ 체험인지는 expired로 바꾸기 **전에** 읽는다.
+    """
     async with get_sched_pool().acquire() as db:
         expired = await db.fetch(
-            """SELECT u.id AS user_id, d.fcm_token, d.locale
+            """SELECT u.id AS user_id, s.plan,
+                      (SELECT d.fcm_token FROM devices d WHERE d.user_id = u.id
+                        ORDER BY d.updated_at DESC LIMIT 1) AS fcm_token,
+                      (SELECT d.locale FROM devices d WHERE d.user_id = u.id
+                        ORDER BY d.updated_at DESC LIMIT 1) AS locale
                FROM users u
                JOIN subscriptions s ON u.id = s.user_id
-               LEFT JOIN devices d ON d.user_id = u.id
                WHERE u.role = 'guardian'
                  AND s.plan IN ('free_trial', 'yearly')
                  AND s.expires_at < NOW()""",
         )
-
-        from services.push_service import push_subscription_expired
 
         for row in expired:
             await db.execute(
                 "UPDATE subscriptions SET plan = 'expired', updated_at = NOW() WHERE user_id = $1",
                 row["user_id"],
             )
-            if row["fcm_token"]:
-                locale = row.get("locale") or "ko_KR"
-                await push_subscription_expired(row["fcm_token"], locale=locale)
+        # 모두 expired로 바꾼 **뒤에** 문구를 고른다 — 같은 날 끝난 두 사람이 서로를 지켜볼 때 앞사람 판정이
+        # 아직 안 바뀐 뒷사람 구독을 "살아 있음"으로 보지 않게.
+        for row in expired:
+            try:
+                await send_gate.notify_subscription_ended(
+                    db, row["user_id"], row["fcm_token"], row["locale"],
+                    was_trial=row["plan"] == "free_trial",
+                )
+            except Exception as e:  # noqa: BLE001 — 한 사람의 실패가 나머지 알림을 막지 않게
+                logger.warning("구독 만료 알림 실패 user_id=%s: %s", row["user_id"], e)
 
         if expired:
             logger.info(f"구독 만료 처리: {len(expired)}명")
+
+
+# ─────────────────────────────────────────────────────────────
+# 4-b. 무료 체험 끝나기 7일·1일 전 알림 (매시 정각+50초, 사용자 시간대 10시~21시)
+# ─────────────────────────────────────────────────────────────
+
+# 사용자 시간대로 이 시각 이후에만 보낸다 — 한밤중 알림을 피한다. 상한을 넘기면 그날은 보내지 않는다.
+TRIAL_NOTICE_FROM_HOUR = 10
+TRIAL_NOTICE_UNTIL_HOUR = 21  # 이 시각(포함)까지
+
+
+async def job_trial_ending_notice(now: datetime | None = None) -> int:
+    """무료 체험이 끝나면 **안부 보내기가 멈출 사람**에게만 7일 전·1일 전 알림. 보낸 건수를 돌려준다(테스트용).
+
+    - 유료 구독에는 보내지 않는다 — 자동 갱신되는데 서버가 해지 여부를 모른다.
+    - 안전 코드가 없는 보호자, 결제한 보호자 덕에 안부가 계속 갈 사람은 받지 않는다(멈출 것이 없다).
+    - 날짜는 사용자 기기 시간대로 센다(만료 날짜 − 오늘 = 7 또는 1). 보낸 만료 시각을 `notice_*_for`에 적어
+      같은 체험에 두 번 보내지 않는다. 그 사이 사용자가 구독하면 plan이 바뀌어 빠진다.
+    """
+    from zoneinfo import ZoneInfo
+    from services.push_service import push_trial_ending
+
+    now = now or datetime.now(timezone.utc)
+    sent = 0
+    async with get_sched_pool().acquire() as db:
+        rows = await db.fetch(
+            """SELECT s.user_id, s.expires_at, s.notice_7d_for, s.notice_1d_for,
+                      d.fcm_token, d.locale, d.timezone
+                 FROM subscriptions s
+                 JOIN users u ON u.id = s.user_id AND u.role = 'guardian' AND u.invite_code IS NOT NULL
+                 JOIN LATERAL (SELECT fcm_token, locale, timezone FROM devices
+                                WHERE user_id = s.user_id ORDER BY updated_at DESC LIMIT 1) d ON TRUE
+                WHERE s.plan = 'free_trial'
+                  AND s.expires_at > $1::timestamptz
+                  AND s.expires_at < $1::timestamptz + INTERVAL '9 days'
+                  AND d.fcm_token IS NOT NULL AND d.fcm_token <> ''
+                  AND NOT EXISTS (SELECT 1 FROM guardians g
+                                    JOIN subscriptions gs ON gs.user_id = g.guardian_user_id
+                                   WHERE g.subject_user_id = s.user_id
+                                     AND gs.plan <> 'expired' AND gs.expires_at > $1::timestamptz)""",
+            now,
+        )
+        for r in rows:
+            try:
+                tz = ZoneInfo(r["timezone"] or "Asia/Seoul")
+            except Exception:  # noqa: BLE001
+                tz = ZoneInfo("Asia/Seoul")
+            local_now = now.astimezone(tz)
+            if not (TRIAL_NOTICE_FROM_HOUR <= local_now.hour <= TRIAL_NOTICE_UNTIL_HOUR):
+                continue
+            days_left = (r["expires_at"].astimezone(tz).date() - local_now.date()).days
+            if days_left == 7:
+                column, already = "notice_7d_for", r["notice_7d_for"]
+            elif days_left == 1:
+                column, already = "notice_1d_for", r["notice_1d_for"]
+            else:
+                continue
+            if already == r["expires_at"]:
+                continue
+            # 먼저 적고 보낸다 — 두 번 보내는 것보다 한 번 빠지는 쪽이 낫다(알림 하나일 뿐이다).
+            claimed = await db.fetchval(
+                f"""UPDATE subscriptions SET {column} = expires_at
+                     WHERE user_id = $1 AND plan = 'free_trial' AND expires_at = $2
+                       AND {column} IS DISTINCT FROM expires_at
+                 RETURNING 1""",
+                r["user_id"], r["expires_at"],
+            )
+            if not claimed:
+                continue
+            try:
+                if await push_trial_ending(r["fcm_token"], r["locale"] or "ko_KR", days_left=days_left):
+                    sent += 1
+            except Exception as e:  # noqa: BLE001
+                logger.warning("체험 종료 예고 실패 user_id=%s: %s", r["user_id"], e)
+    if sent:
+        logger.info("[체험 종료 예고] %d건", sent)
+    return sent
 
 
 # ─────────────────────────────────────────────────────────────
@@ -824,6 +918,12 @@ async def job_early_safety_net() -> None:
             # v2 기기도 받는다(2026-11-30) — +10분 v2로도 못 보낸 기기의 다음 구제 단계다. 예전 시험 기간에는
             # 시험 기기를 뺐다(이 푸시의 임시 허용이 v2 실패일 결과를 흐려서). 이제 시험 기기도 운영과 같다.
         )
+        # 구독이 끝나 안부 보내기가 멈춘 사람은 뺀다(services/send_gate). 공용 선점 SQL은 건드리지 않고 선점 뒤에
+        # 거른다 — 뺀 행은 선점을 풀지 않으므로 다음 tick에 다시 잡히지 않는다(그날 슬롯을 쓴 것으로 끝난다).
+        if targets:
+            blocked = await send_gate.blocked_user_ids(db, [t["user_id"] for t in targets])
+            if blocked:
+                targets = [t for t in targets if t["user_id"] not in blocked]
     if not targets:
         return
 
@@ -967,6 +1067,8 @@ def setup_scheduler() -> AsyncIOScheduler:
     logger.info("스케줄러 등록: 알림 정리 — 15분마다(대상자·보호자 모두 자정이 지난 알림)")
     scheduler.add_job(_singleton(LOCK_SUB_EXPIRE)(job_subscription_expire_check), CronTrigger(hour=0, minute=0, timezone="Asia/Seoul"), id="sub_expire", replace_existing=True)
     logger.info("스케줄러 등록: 구독 만료 체크 — 매일 00:00 KST")
+    scheduler.add_job(_singleton(LOCK_TRIAL_NOTICE)(job_trial_ending_notice), CronTrigger(minute=0, second=50), id="trial_notice", replace_existing=True)
+    logger.info("스케줄러 등록: 무료 체험 끝나기 7일·1일 전 알림 — 매시 50초(사용자 시간대 %d~%d시)", TRIAL_NOTICE_FROM_HOUR, TRIAL_NOTICE_UNTIL_HOUR)
     scheduler.add_job(_singleton(LOCK_CLEANUP_SUBJECTS)(job_cleanup_orphan_subjects), CronTrigger(hour=3, minute=0, timezone="Asia/Seoul"), id="cleanup_subjects", replace_existing=True)
     logger.info("스케줄러 등록: 보호자 미연결 대상자 정리 — 매일 03:00 KST")
     scheduler.add_job(_singleton(LOCK_CLEANUP_LOGS)(job_cleanup_old_logs), CronTrigger(hour=4, minute=0, timezone="Asia/Seoul"), id="cleanup_logs", replace_existing=True)

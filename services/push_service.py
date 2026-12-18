@@ -692,6 +692,34 @@ async def push_subscription_expired(fcm_token: str, locale: str = "ko_KR") -> bo
     )
 
 
+async def push_send_paused(fcm_token: str, locale: str = "ko_KR", *, was_trial: bool) -> bool:
+    """구독(무료 체험)이 끝나 **안부 보내기가 멈춘** 날 본인에게 — 기존 만료 푸시 대신 보낸다(services/send_gate).
+
+    type은 기존 만료와 같게 둔다 — 앱이 같은 동선(구독 화면)으로 연다. iOS 확장 허용목록에 넣지 말 것(구독 계열).
+    """
+    key = "push_send_paused_trial_body" if was_trial else "push_send_paused_subscription_body"
+    return await send_push(
+        fcm_token,
+        title=get_message(locale, "push_subscription_expired_title"),
+        body=get_message(locale, key),
+        data={"type": "subscription_expired"},
+    )
+
+
+async def push_trial_ending(fcm_token: str, locale: str = "ko_KR", *, days_left: int) -> bool:
+    """무료 체험이 끝나기 7일·1일 전 — 끝나면 안부 보내기가 멈출 사람에게만(scheduler.job_trial_ending_notice).
+
+    유료 구독에는 보내지 않는다 — 자동 갱신되는데 서버가 해지 여부를 저장하지 않아 거짓 안내가 된다.
+    """
+    key = "push_trial_ending_7d_body" if days_left >= 7 else "push_trial_ending_1d_body"
+    return await send_push(
+        fcm_token,
+        title=get_message(locale, "push_subscription_expired_title"),
+        body=get_message(locale, key),
+        data={"type": "trial_ending"},
+    )
+
+
 async def push_subscription_grace_period(fcm_token: str, locale: str = "ko_KR") -> bool:
     """Apple DID_FAIL_TO_RENEW(grace period 진입) 시점 보호자 안내.
 
