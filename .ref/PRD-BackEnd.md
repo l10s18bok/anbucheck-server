@@ -847,7 +847,7 @@ Response: 200 OK
 | --- | --- |
 | `GET·PUT·DELETE /api/v1/self-care` | 조회 / 등록·수정 / 그만두기(연락처·글 즉시 삭제, 거절 기록은 유지) |
 | `POST /self-care/pause`·`/resume` | 잠시 멈추기 / 다시 시작(오늘부터 새로 센다) |
-| `POST /self-care/confirm` | 본인 확인(앱 열기·알림 누르기·[괜찮아요]) `{locale}` → `{missed_days, message, contact_sent_at}`. `missed_days`는 **확인되기 전의 날수**, `message`가 비면 앱이 자기 문구를 쓴다. 미등록 404. 멈춘 상태는 풀지 않는다 |
+| `POST /self-care/confirm` | 본인 확인(앱 열기·알림 누르기·[괜찮아요]) `{locale}` → `{missed_days, message, contact_sent_at}`. `missed_days`는 **확인되기 전의 날수**, `message`가 비면 앱이 자기 문구를 쓴다. 미등록 404. 멈춘 상태는 풀지 않는다. 떠 있는 보호자 경고도 함께 푼다(§4.17.3) |
 | `POST /self-care/verify-email` | 인증번호 메일(앱 언어, 20개 언어. 링크 없음) → `{cooldown, expires}`. 6자리·10분·60초 뒤 다시 받기, 24시간에 사용자별·주소별 10통 |
 | `POST /self-care/verify-email/confirm` | → `{token}`(24시간 유효). 틀림 400 · 만료 410 · 5번 틀림 429 |
 | `POST /self-care/check-email` | 연락받을 분 주소 `{email}` → `{deliverable}`. @ 뒤쪽의 DNS만 본다(MX, 없으면 A·AAAA). 없는 도메인·메일을 받지 않는다는 선언(`MX 0 .`)만 `false`, 3초 초과·DNS 장애는 `true`. 사용자별 1분 20번(`services/self_care_domain.py`) |
@@ -1361,7 +1361,7 @@ Response: 200 OK
 
 경고는 사람 흔적이 있는 안부가 도착해야 풀리는데, 오늘 안부가 이미 "활동 기록 없음"으로 갔으면 앱을 열어도 새 안부가
 나가지 않아 무사한데도 경고가 남았다(2026-12-23 실측). 앱은 열릴 때마다 부르고 **풀 것이 있는지는 서버가 판단한다** —
-폰의 전송 기록은 서버와 어긋날 수 있다. 구현: `services/alert_service.resolve_on_app_open`, 시험: `tests/test_app_open_resolve_pg.py`.
+폰의 전송 기록은 서버와 어긋날 수 있다. 구현: `services/alert_service.resolve_on_self_confirm`, 시험: `tests/test_app_open_resolve_pg.py`.
 
 - 인증: `require_subject_feature`(대상자 또는 G+S 보호자). 순수 보호자는 **403**
 - 주의·경고·긴급이 하나라도 있으면 활성 경고를 모두 지우고 `suspicious_count = 0`, "정상 복귀" Push 1회. 없으면 아무 일도 없다
@@ -1372,6 +1372,9 @@ Response: 200 OK
 > ⚠️ **긴급 도움 요청(`note='emergency_request'`)이 떠 있으면 아무것도 하지 않는다** — 함께 있는 주의·경고도 그대로 두고 Push도
 > 없다. 요청 직후 앱을 다시 열기만 해도 긴급이 지워지거나 "정상"이 가면 보호자가 진짜 위험을 놓친다.
 > ⚠️ 배터리 안내(info)만 있으면 그대로 둔다.
+
+**[괜찮아요]도 같다.** `POST /self-care/confirm`(알림 버튼·알림 누르기·앱 열기)과 본인 확인 메일의 [괜찮아요](`POST /c/{token}`)도 본인 확인을
+끝낸 뒤 같은 함수를 부른다. 경고 해소가 실패해도 본인 확인은 성공으로 응답한다.
 
 ### 4.18 보호자 알림 설정 조회/변경
 ```

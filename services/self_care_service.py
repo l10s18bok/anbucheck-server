@@ -3,7 +3,7 @@
 `self_care` 행이 있으면 셀프케어 사용자다. 보호자 표(guardians)에 나 → 나로 넣지 않는다 — 넣으면 보호자용 경고와
 SOS가 자기 폰으로 가고 화면에 보호자 1명으로 보인다.
 
-⚠️ 안부 보고(heartbeat)와 별개다. devices·alerts·last_seen을 바꾸지 않는다.
+⚠️ 안부 보고(heartbeat)와 별개다. devices·alerts·last_seen을 바꾸지 않는다(본인 확인이 보호자 경고를 푸는 것만 예외 — self_care_alive).
 ⚠️ 이메일·닉네임·글은 로그에 남기지 않는다.
 """
 from __future__ import annotations

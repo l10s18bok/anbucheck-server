@@ -213,3 +213,78 @@ def test_guardian_without_a_safety_code_is_refused():
             assert e.value.status_code == 403
             assert await require_subject_feature(user={"user_id": both, "role": "guardian"}, db=db)
     run(body)
+
+
+# ───────────────── [괜찮아요] — 앱을 열지 않은 본인 확인 ─────────────────
+
+async def _enroll(w, missed=1):
+    async with w.pool.acquire() as db:
+        await db.execute(
+            "INSERT INTO self_care (user_id, status, locale, last_proof_at, missed_days) "
+            "VALUES ($1, 'active', 'ko_KR', now() - interval '2 days', $2)", w.uid, missed)
+
+
+async def _press(w, where):
+    from services import self_care_alive
+    async with w.pool.acquire() as db:
+        if where == "app":
+            return await self_care_alive.confirm_from_app(db, w.uid, "ko_KR", datetime.now(UTC))
+        return await self_care_alive.confirm_from_mail(db, w.uid, datetime.now(UTC))
+
+
+async def _missed_days(w):
+    async with w.pool.acquire() as db:
+        return await db.fetchval("SELECT missed_days FROM self_care WHERE user_id = $1", w.uid)
+
+
+@pytest.mark.parametrize("where", ["app", "mail"])
+def test_ok_button_clears_alerts_once_and_is_not_a_report(where):
+    async def body(w):
+        await _enroll(w)
+        await w.alert("caution")
+        await w.alert("warning")
+        await w.count(2)
+        before = (await w.device())["last_seen"]
+        await _press(w, where)
+        await _press(w, where)
+        await w.open_app()  # 앱 열기와 겹쳐도 한 번
+        assert await w.levels() == []
+        assert await w.pushes() == ["alert_resolved"]
+        assert await _missed_days(w) == 0
+        after = await w.device()
+        assert (after["last_seen"], after["suspicious_count"]) == (before, 0)
+    scenario(body)
+
+
+@pytest.mark.parametrize("where", ["app", "mail"])
+def test_ok_button_never_clears_a_help_request(where):
+    async def body(w):
+        await _enroll(w)
+        await w.alert("caution")
+        await w.alert("urgent", note="emergency_request")
+        await _press(w, where)
+        assert await w.levels() == ["caution", "urgent"]
+        assert await w.pushes() == []
+        assert await _missed_days(w) == 0
+    scenario(body)
+
+
+def test_confirmation_survives_a_failure_while_clearing_alerts(monkeypatch):
+    from services import alert_service, self_care_alive
+
+    async def boom(*a, **kw):
+        raise RuntimeError("DB 오류")
+
+    reported = []
+    monkeypatch.setattr(alert_service, "resolve_active_alerts", boom)
+    monkeypatch.setattr(self_care_alive, "notify_error_soon", lambda where, e: reported.append(where))
+
+    async def body(w):
+        await _enroll(w)
+        await w.alert("caution")
+        assert (await _press(w, "app"))["missed_days"] == 1
+        assert await _missed_days(w) == 0
+        assert await w.levels() == ["caution"]
+        assert await w.pushes() == []
+        assert reported
+    scenario(body)

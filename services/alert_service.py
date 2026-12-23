@@ -270,8 +270,8 @@ async def resolve_active_alerts(db: asyncpg.Connection, subject_user_id: int, in
     return resolved_levels
 
 
-async def resolve_on_app_open(db: asyncpg.Connection, subject_user_id: int) -> bool:
-    """대상자가 앱을 열었다 — 남아 있는 보호자 경고를 **생긴 이유와 상관없이** 풀고 "정상 복귀"를 1회 보낸다.
+async def resolve_on_self_confirm(db: asyncpg.Connection, subject_user_id: int) -> bool:
+    """대상자가 앱을 열었거나 [괜찮아요]를 눌렀다 — 남아 있는 보호자 경고를 **생긴 이유와 상관없이** 풀고 "정상 복귀"를 1회 보낸다.
 
     왜 필요한가: 경고는 사람 흔적이 있는 안부가 와야만 풀리는데, 오늘 안부가 이미 "활동 기록 없음"으로 갔으면
     앱을 열어도 새 안부가 나가지 않아 무사한데도 경고가 남는다(2026-12-23). 폰의 전송 기록은 서버와 어긋날 수
@@ -284,8 +284,19 @@ async def resolve_on_app_open(db: asyncpg.Connection, subject_user_id: int) -> b
     ⚠️ 배터리 안내(info)만 있으면 그대로 둔다 — 안부에 대한 경고가 아니다.
     경고와 suspicious_count는 함께 지운다(한쪽만 지우면 다음 한 번에 상위 등급으로 튄다).
 
-    호출부는 트랜잭션 안에서 부르고, 푸시는 커밋된 뒤에 보낸다.
+    푸시는 커밋된 뒤에만, 응답을 기다리게 하지 않고 보낸다 — 되돌려졌는데 "정상"이 나가면 안 된다.
     """
+    groups, token = push_service.begin_deferred_pushes()
+    try:
+        async with db.transaction():
+            resolved = await _resolve_on_self_confirm(db, subject_user_id)
+    finally:
+        push_service.end_deferred_pushes(token)
+    push_service.spawn_deferred_pushes(groups)
+    return resolved
+
+
+async def _resolve_on_self_confirm(db: asyncpg.Connection, subject_user_id: int) -> bool:
     row = await db.fetchrow(
         """SELECT COALESCE(bool_or(note = 'emergency_request'), FALSE) AS sos,
                   COALESCE(bool_or(alert_level IN ('caution', 'warning', 'urgent')), FALSE) AS serious
@@ -298,7 +309,7 @@ async def resolve_on_app_open(db: asyncpg.Connection, subject_user_id: int) -> b
     if not levels:
         return False  # 동시에 들어온 다른 요청이 먼저 풀었다
     await db.execute("UPDATE devices SET suspicious_count = 0 WHERE user_id = $1", subject_user_id)
-    logger.info("[앱 열기] 보호자 경고 해소 user_id=%s %s", subject_user_id, sorted(levels))
+    logger.info("[본인 확인] 보호자 경고 해소 user_id=%s %s", subject_user_id, sorted(levels))
     return True
 
 

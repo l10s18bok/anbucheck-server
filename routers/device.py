@@ -12,7 +12,7 @@ from models.device import (
     StepsBackfillIn, StepsBackfillOut, ShareStepsIn, ShareStepsOut,
 )
 from models.guardian import StepHistoryOut
-from services import alert_service, no_receiver, push_service
+from services import alert_service, no_receiver
 from services.step_backfill import backfill_steps
 from services.subject_service import record_steps_snapshot
 from services.timezone_sync import validated_new_timezone
@@ -274,14 +274,6 @@ async def app_opened(
 ):
     """대상자가 앱을 열었다 — 보호자에게 떠 있는 경고가 있으면 풀고 "정상 복귀"를 1회 보낸다.
 
-    안부 보고(POST /heartbeat)가 아니다. 근거와 불변 규칙은 alert_service.resolve_on_app_open 참조.
+    안부 보고(POST /heartbeat)가 아니다. 근거와 불변 규칙은 alert_service.resolve_on_self_confirm 참조.
     """
-    groups, token = push_service.begin_deferred_pushes()
-    try:
-        async with db.transaction():
-            resolved = await alert_service.resolve_on_app_open(db, user["user_id"])
-    finally:
-        push_service.end_deferred_pushes(token)
-    # 커밋된 뒤에만 보낸다 — 되돌려졌는데 "정상"이 나가면 안 된다.
-    push_service.spawn_deferred_pushes(groups)
-    return {"resolved": resolved}
+    return {"resolved": await alert_service.resolve_on_self_confirm(db, user["user_id"])}

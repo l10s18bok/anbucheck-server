@@ -12,6 +12,7 @@ import asyncpg
 from fastapi import HTTPException, status
 
 from i18n.messages import get_message
+from services import alert_service
 from services.notify import notify_error_soon
 from services.self_care_crypto import is_enabled
 
@@ -68,6 +69,15 @@ async def confirm_from_heartbeat(
         notify_error_soon("셀프케어 안부로 확인", e)  # 계속되면 멀쩡한 사람의 날짜가 세어진다
 
 
+async def _resolve_guardian_alerts(db: asyncpg.Connection, user_id: int) -> None:
+    """본인이 직접 확인했으니 보호자에게 떠 있는 경고도 푼다. 여기서 난 오류가 이미 끝난 본인 확인을 실패로 만들지 않게 한다."""
+    try:
+        await alert_service.resolve_on_self_confirm(db, user_id)
+    except Exception as e:  # noqa: BLE001
+        logger.error("[셀프케어] 보호자 경고 해소 실패 user_id=%s: %r", user_id, e)
+        notify_error_soon("셀프케어 보호자 경고 해소", e)
+
+
 async def confirm_from_app(db: asyncpg.Connection, user_id: int, locale: str | None, now: datetime) -> dict:
     """POST /self-care/confirm. 앱은 missed_days를 **확인되기 전의 날수**로 읽고, message가 비면 자기 문구를 쓴다."""
     async with db.transaction():
@@ -75,6 +85,7 @@ async def confirm_from_app(db: asyncpg.Connection, user_id: int, locale: str | N
         if old is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="등록되어 있지 않습니다")
         await db.execute("UPDATE self_care SET contact_sent_at = NULL WHERE user_id = $1", user_id)
+    await _resolve_guardian_alerts(db, user_id)
 
     missed, after, contacted = old["missed_days"], old["contact_after_days"], old["contact_sent_at"]
     message = ""
@@ -100,4 +111,5 @@ async def confirm_from_mail(db: asyncpg.Connection, user_id: int, now: datetime)
     if old is None:
         return None
     logger.info("[셀프케어] 메일에서 본인 확인 user_id=%s %d일째", user_id, old["missed_days"])
+    await _resolve_guardian_alerts(db, user_id)
     return old["contact_sent_at"] is not None
