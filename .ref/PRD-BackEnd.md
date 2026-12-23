@@ -1349,6 +1349,30 @@ Response: 200 OK
 > `steps_2026-11-23=128`. 아이폰 — 11-25 채움, 다음 날 재실행은 `filled=[]`. 11-29 12:37 403 1건은 원인 미확인
 > (인증 의존성상 서버에 invite_code가 없는 기기의 요청이었다는 뜻)
 
+### 4.17.3 대상자가 앱을 열었다 — 남아 있는 보호자 경고 해소 (2026-12-23, 앱 2.0.0+92)
+```
+POST /api/v1/devices/me/app-opened
+Headers:
+  Authorization: Bearer <device_token>
+Body: {}
+Response: 200 OK
+{ "resolved": true }      // 이번 요청이 경고를 풀었는가
+```
+
+경고는 사람 흔적이 있는 안부가 도착해야 풀리는데, 오늘 안부가 이미 "활동 기록 없음"으로 갔으면 앱을 열어도 새 안부가
+나가지 않아 무사한데도 경고가 남았다(2026-12-23 실측). 앱은 열릴 때마다 부르고 **풀 것이 있는지는 서버가 판단한다** —
+폰의 전송 기록은 서버와 어긋날 수 있다. 구현: `services/alert_service.resolve_on_app_open`, 시험: `tests/test_app_open_resolve_pg.py`.
+
+- 인증: `require_subject_feature`(대상자 또는 G+S 보호자). 순수 보호자는 **403**
+- 주의·경고·긴급이 하나라도 있으면 활성 경고를 모두 지우고 `suspicious_count = 0`, "정상 복귀" Push 1회. 없으면 아무 일도 없다
+- 삭제는 `DELETE … RETURNING` 한 문장 — 동시에 두 번 들어와도 Push는 1회. Push는 커밋된 뒤에만 보낸다
+
+> ⚠️ **안부 보고가 아니다.** `last_seen`·`heartbeat_logs`를 건드리지 않는다 — 건드리면 그날 안부가 끝내 오지 않아도 미수신
+> 체크(+2h)가 지나간다. 앱을 연 뒤 안부가 오지 않거나 흔적 없이 오면 **주의부터** 새로 뜬다.
+> ⚠️ **긴급 도움 요청(`note='emergency_request'`)이 떠 있으면 아무것도 하지 않는다** — 함께 있는 주의·경고도 그대로 두고 Push도
+> 없다. 요청 직후 앱을 다시 열기만 해도 긴급이 지워지거나 "정상"이 가면 보호자가 진짜 위험을 놓친다.
+> ⚠️ 배터리 안내(info)만 있으면 그대로 둔다.
+
 ### 4.18 보호자 알림 설정 조회/변경
 ```
 GET /api/v1/guardian/notification-settings

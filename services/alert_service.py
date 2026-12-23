@@ -235,25 +235,17 @@ async def resolve_active_alerts(db: asyncpg.Connection, subject_user_id: int, in
     """
     from services.heartbeat_service import _save_notification_event, _get_active_guardians, _get_invite_code, _push_to_guardians
 
-    if include_emergency:
-        active = await db.fetch(
-            "SELECT a.id, a.alert_level FROM alerts a WHERE a.subject_user_id = $1 AND a.status = 'active'",
-            subject_user_id,
-        )
-    else:
-        active = await db.fetch(
-            "SELECT a.id, a.alert_level FROM alerts a WHERE a.subject_user_id = $1 AND a.status = 'active' AND (a.note IS NULL OR a.note != 'emergency_request')",
-            subject_user_id,
-        )
+    # 조회와 삭제를 한 문장으로 한다 — 나누면 동시에 들어온 두 요청이 같은 경고를 보고 "정상 복귀"를 두 번 보낸다.
+    active = await db.fetch(
+        """DELETE FROM alerts
+            WHERE subject_user_id = $1 AND status = 'active'
+              AND ($2 OR note IS DISTINCT FROM 'emergency_request')
+        RETURNING id, alert_level""",
+        subject_user_id, include_emergency,
+    )
 
     if not active:
         return []
-
-    alert_ids = [row["id"] for row in active]
-    await db.execute(
-        "DELETE FROM alerts WHERE id = ANY($1::int[])",
-        alert_ids,
-    )
 
     resolved_levels = [row["alert_level"] for row in active]
 
@@ -276,6 +268,38 @@ async def resolve_active_alerts(db: asyncpg.Connection, subject_user_id: int, in
     )
 
     return resolved_levels
+
+
+async def resolve_on_app_open(db: asyncpg.Connection, subject_user_id: int) -> bool:
+    """대상자가 앱을 열었다 — 남아 있는 보호자 경고를 **생긴 이유와 상관없이** 풀고 "정상 복귀"를 1회 보낸다.
+
+    왜 필요한가: 경고는 사람 흔적이 있는 안부가 와야만 풀리는데, 오늘 안부가 이미 "활동 기록 없음"으로 갔으면
+    앱을 열어도 새 안부가 나가지 않아 무사한데도 경고가 남는다(2026-12-23). 폰의 전송 기록은 서버와 어긋날 수
+    있으므로 앱은 매번 부르고, 풀 것이 있는지는 여기서 판단한다.
+
+    ⚠️ **안부 보고가 아니다** — last_seen·heartbeat_logs를 건드리지 말 것. 건드리면 그날 안부가 끝내 오지 않아도
+       미수신 체크(+2h)가 지나간다.
+    ⚠️ **긴급 도움 요청(SOS)이 떠 있으면 아무것도 하지 않는다.** 요청 직후 앱을 다시 열기만 해도 긴급이 지워지거나,
+       SOS는 남았는데 함께 있던 주의가 풀리며 "정상"이 가면 보호자가 진짜 위험을 놓친다.
+    ⚠️ 배터리 안내(info)만 있으면 그대로 둔다 — 안부에 대한 경고가 아니다.
+    경고와 suspicious_count는 함께 지운다(한쪽만 지우면 다음 한 번에 상위 등급으로 튄다).
+
+    호출부는 트랜잭션 안에서 부르고, 푸시는 커밋된 뒤에 보낸다.
+    """
+    row = await db.fetchrow(
+        """SELECT COALESCE(bool_or(note = 'emergency_request'), FALSE) AS sos,
+                  COALESCE(bool_or(alert_level IN ('caution', 'warning', 'urgent')), FALSE) AS serious
+             FROM alerts WHERE subject_user_id = $1 AND status = 'active'""",
+        subject_user_id,
+    )
+    if row["sos"] or not row["serious"]:
+        return False
+    levels = await resolve_active_alerts(db, subject_user_id, include_emergency=False)
+    if not levels:
+        return False  # 동시에 들어온 다른 요청이 먼저 풀었다
+    await db.execute("UPDATE devices SET suspicious_count = 0 WHERE user_id = $1", subject_user_id)
+    logger.info("[앱 열기] 보호자 경고 해소 user_id=%s %s", subject_user_id, sorted(levels))
+    return True
 
 
 async def downgrade_alerts_on_suspicious(db: asyncpg.Connection, subject_user_id: int) -> None:
