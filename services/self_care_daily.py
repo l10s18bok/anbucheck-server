@@ -107,8 +107,8 @@ _PUSH_SQL = f"""
            AND sc.last_counted_date = t.today AND sc.push_day IS DISTINCT FROM t.today
            AND sc.counted_at > $1::timestamptz - make_interval(mins => {PUSH_RETRY_MIN})
            AND sc.missed_days > 0
-           -- 연락한 날은 아침에 보낸 "연락을 드렸어요"가 그날의 알림이다.
-           AND (sc.contact_sent_at IS NULL OR sc.contact_sent_at < t.midnight)
+           -- 연락한 날 저녁에도 묻는다(2026-12-30) — 아침의 "연락을 드렸어요"는 그날 안부 전송이 성공하면
+           -- 미전송 알림 자리와 함께 지워져(Android), 저녁에 누를 [괜찮아요]가 하나도 남지 않았다.
            AND d.fcm_token IS NOT NULL AND d.fcm_token <> ''
            AND sc.user_id > $2
          ORDER BY sc.user_id LIMIT $3

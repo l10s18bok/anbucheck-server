@@ -317,7 +317,8 @@ def test_phone_without_push_token_is_still_counted(pushes):
     with_db(body)
 
 
-def test_no_push_on_the_evening_of_the_contact_day(pushes):
+def test_push_on_the_evening_of_the_contact_day_too(pushes):
+    """연락한 날 저녁에도 묻는다 — 아침 알림은 그날 안부 전송 성공 때 지워질 수 있다(2026-12-30)."""
     async def body(db):
         uid, _ = await start(db, after=2)
         await days_pass(2)
@@ -325,9 +326,9 @@ def test_no_push_on_the_evening_of_the_contact_day(pushes):
         await db.execute("UPDATE self_care SET contact_sent_at = $2, contact_due_at = NULL WHERE user_id = $1",
                          uid, datetime(2026, 12, 16, 9, 0, tzinfo=SEOUL))
         await days_pass(1, CHECK + 2 * DAY)
-        assert len(pushes) == 2
+        assert len(pushes) == 3 and pushes[2]["title"] == "💗 오늘도 소식을 기다리고 있어요"
         await days_pass(1, CHECK + 3 * DAY)
-        assert pushes[2]["title"] == "💗 오늘도 소식을 기다리고 있어요"
+        assert len(pushes) == 4 and pushes[3]["title"] == "💗 오늘도 소식을 기다리고 있어요"
         r = await row(db, uid)
         assert r["missed_days"] == 4 and r["contact_due_at"] is None  # 연락은 한 번만
     with_db(body)
